@@ -1,0 +1,16 @@
+{
+  "name": "vesta",
+  "productName": "Vesta",
+  "version": "0.1.0",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test ../context-test.cjs ../preview-test.cjs",
+    "test:cli": "node ../test.cjs",
+    "setup": "install-electron"
+  },
+  "devDependencies": {
+    "electron": "45.8.2"
+  },
+  "private": true
+}

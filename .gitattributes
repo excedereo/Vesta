@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.vbs text eol=crlf
+*.ttf binary
+*.png binary
+*.ico binary

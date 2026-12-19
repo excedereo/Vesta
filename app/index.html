@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'"
+    />
+    <title>Vesta</title>
+    <link rel="preload" href="fonts/Onest.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div id="titlebar">
+      <div id="tools" hidden>
+        <button id="panel" title="Боковая панель (Ctrl+B)" aria-label="Боковая панель" aria-expanded="true">
+          <svg viewBox="0 0 20 20">
+            <rect x="2.5" y="3.5" width="15" height="13" rx="3" />
+            <path d="M8 4v12" />
+          </svg>
+        </button>
+        <button id="back" title="Назад (Alt+←)" aria-label="Назад" disabled>
+          <svg viewBox="0 0 20 20"><path d="m12 5-5 5 5 5" /></svg>
+        </button>
+        <button id="forward" title="Вперёд (Alt+→)" aria-label="Вперёд" disabled>
+          <svg viewBox="0 0 20 20"><path d="m8 5 5 5-5 5" /></svg>
+        </button>
+        <button data-menu="file">Файл</button><button data-menu="edit">Правка</button
+        ><button data-menu="view">Вид</button><button data-menu="help">Справка</button>
+      </div>
+    </div>
+
+    <svg aria-hidden="true" width="0" height="0" class="palette">
+      <defs>
+        <linearGradient id="jade" x1="0%" y1="0%" x2="65%" y2="100%">
+          <stop stop-color="#279d94" />
+          <stop offset=".42" stop-color="#52cfc2" />
+          <stop offset=".68" stop-color="#94f4e3" />
+          <stop offset="1" stop-color="#39b9b0" />
+        </linearGradient>
+      </defs>
+    </svg>
+
+    <section id="setup">
+      <article>
+        <header>
+          <svg width="33" height="31" viewBox="0 0 34 32" fill="url(#jade)">
+            <path d="M1 3h7l9 18L26 3h7L17 32Z" />
+            <path d="M12 3h10l-5 10Z" />
+          </svg>
+        </header>
+        <div id="check" data-stage="0">
+          <p role="status">Запуск приложения…</p>
+          <div
+            class="track"
+            role="progressbar"
+            aria-label="Подготовка приложения"
+            aria-valuemin="0"
+            aria-valuemax="3"
+            aria-valuenow="0"
+          >
+            <span></span>
+          </div>
+        </div>
+        <div id="login" hidden>
+          <button id="existing"><i aria-hidden="true"></i><span></span></button
+          ><button id="sign"><i aria-hidden="true"></i><span>Войти через ChatGPT</span></button>
+        </div>
+        <details>
+          <summary>Журнал запуска</summary>
+          <pre></pre>
+        </details>
+        <button id="retry" hidden>Повторить</button>
+      </article>
+    </section>
+    <main hidden>
+      <aside>
+        <header id="brand"></header>
+        <button id="create" data-action="new"></button><button id="search" data-action="search"></button>
+        <nav></nav>
+        <footer></footer>
+      </aside>
+      <div id="workspace">
+        <header id="bar"></header>
+        <div id="center">
+          <div id="chat">
+            <div id="feed"><div id="content"></div></div>
+            <div id="bottom">
+              <div id="box">
+                <div id="attachments"></div>
+                <textarea rows="2" placeholder="Напиши сообщение…" aria-label="Сообщение"></textarea>
+                <div class="tools"></div>
+              </div>
+              <div class="line"></div>
+            </div>
+          </div>
+          <section id="drawer" hidden></section>
+        </div>
+      </div>
+      <div id="pop" hidden></div>
+      <div id="access-menu" popover role="menu" aria-label="Режим доступа"></div>
+      <div id="reasoning" popover role="dialog" aria-label="Уровень мышления">
+        <div class="reason-head">
+          <div class="reason-actions">
+            <button id="fast-mode" aria-pressed="false"></button>
+            <button id="extra-efforts" aria-pressed="false"></button>
+          </div>
+          <div>
+            <output for="effort-range"></output>
+            <button id="pick-model" data-action="model" title="Выбрать модель"></button>
+          </div>
+          <button id="reset-effort" title="Вернуть уровень по умолчанию" aria-label="Вернуть уровень по умолчанию"></button>
+        </div>
+        <div class="reason-hint" id="reason-summary" inert>
+          <div>
+            <small id="reason-note"></small>
+            <button id="reason-help" popovertarget="reason-details" aria-describedby="reason-details">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                <circle cx="8" cy="8" r="6.5"/>
+                <path d="M8 4.7v3.7M8 11v.1" stroke-linecap="round"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div id="reason-details" popover role="tooltip"><div id="reason-copy"></div></div>
+        <div class="reason-track">
+          <div class="reason-fill"></div>
+          <div class="reason-dots"></div>
+          <div class="reason-knob"></div>
+          <input id="effort-range" type="range" min="0" step="1" aria-label="Уровень мышления" />
+        </div>
+      </div>
+      <div id="toast" hidden></div>
+      <dialog id="accounts" aria-labelledby="accounts-title" closedby="any">
+        <div class="account-heading">
+          <strong id="accounts-title">Аккаунты</strong>
+          <button type="button" aria-label="Закрыть" autofocus></button>
+        </div>
+        <div id="account-cards"></div>
+        <div id="account-error" role="alert" hidden></div>
+        <div id="account-actions"></div>
+      </dialog>
+    </main>
+    <dialog id="auth">
+      <h2>Вход через ChatGPT</h2>
+      <p>Заверши авторизацию в браузере. Это окно обновится автоматически.</p>
+      <button id="cancel">Отменить</button>
+    </dialog>
+    <div id="error" hidden></div>
+    <script src="startup.js"></script>
+  </body>
+</html>
