@@ -129,6 +129,11 @@
           <div class="reason-knob"></div>
           <input id="effort-range" type="range" min="0" step="1" aria-label="Уровень мышления" />
         </div>
+        <button id="benchmark" popovertarget="benchmark-details" hidden></button>
+        <div id="benchmark-details" popover role="dialog" aria-label="Сравнение моделей">
+          <div id="benchmark-copy"></div>
+          <button id="benchmark-link">Bug Hunt Bench ↗</button>
+        </div>
       </div>
       <div id="toast" hidden></div>
       <dialog id="accounts" aria-labelledby="accounts-title" closedby="any">

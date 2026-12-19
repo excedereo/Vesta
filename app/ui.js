@@ -225,6 +225,103 @@ function moveDots(n, index) {
     dot.classList.toggle('here', i === index || i > n)
   })
 }
+let ratings
+const ratingNumber = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 })
+const ratingButton = $('#benchmark')
+const ratingDetails = $('#benchmark-details')
+$('#benchmark-link').onclick = () => call('benchmark')
+function modelScores(id) {
+  return (ratings?.rows || []).filter((row) => row.id === id).sort((a, b) => b.score - a.score)
+}
+function updateComparison() {
+  ratingButton.hidden = !ratings
+  if (!ratings) return
+  const rows = modelScores(model)
+  const exact = rows.find((row) => row.effort === effort)
+  const score = exact ? ratingNumber.format(exact.score) : '—'
+  const closest =
+    exact &&
+    ratings.rows
+      .filter((row) => row.id.startsWith('claude-'))
+      .sort((a, b) => Math.abs(a.score - exact.score) - Math.abs(b.score - exact.score))[0]
+  const near = closest && Math.abs(exact.score - closest.score) <= 3
+  const detail = $('#benchmark-copy')
+  let comparison = ''
+  if (closest) {
+    const name = closest.id.replace(
+      /^claude-([a-z]+)-(\d+)(?:-(\d+))?$/,
+      (_, family, major, minor) =>
+        family[0].toUpperCase() + family.slice(1) + ' ' + major + (minor ? '.' + minor : ''),
+    )
+    const label = esc(name + ' · ' + levelName(closest.effort))
+    if (near) comparison = '≈ ' + label
+    else comparison = 'Подробнее'
+    detail.innerHTML =
+      '<b>Исправлено ошибок из ' +
+      ratings.total +
+      '</b>' +
+      '<div class="row"><span>' +
+      esc((models.find((m) => m.model === model)?.name || model) + ' · ' + levelName(effort)) +
+      '</span>' +
+      gap +
+      '<strong>' +
+      score +
+      '</strong></div>' +
+      '<div class="row"><span>' +
+      label +
+      '</span>' +
+      gap +
+      '<strong>' +
+      ratingNumber.format(closest.score) +
+      '</strong></div>' +
+      '<small>Ближайший результат Claude. Среднее по ' +
+      exact.runs +
+      ' запускам Codex CLI и ' +
+      closest.runs +
+      ' запускам Claude Code. Сравнение только по этому тесту.</small>'
+  } else {
+    comparison = 'Нет замера'
+    detail.innerHTML =
+      '<b>Нет результата для этого уровня</b><small>Показаны только проверенные уровни этой модели.</small>' +
+      rows
+        .map(
+          (row) =>
+            '<div class="row">' +
+            esc(levelName(row.effort)) +
+            gap +
+            '<strong>' +
+            ratingNumber.format(row.score) +
+            ' / ' +
+            ratings.total +
+            '</strong></div>',
+        )
+        .join('')
+  }
+  detail.innerHTML += '<small>Данные от ' + esc(ratings.updated) + '</small>'
+  ratingButton.innerHTML =
+    '<span>Bug Hunt <b>' +
+    score +
+    '</b></span>' +
+    gap +
+    '<span class="clip">' +
+    comparison +
+    '</span>' +
+    I('chev')
+}
+function modelRating(m) {
+  const best = modelScores(m.model)[0]
+  const hint = best
+    ? 'Bug Hunt Bench · ' + levelName(best.effort) + ' · ' + best.score + ' / ' + ratings.total
+    : 'Нет замеров'
+  return (
+    '<span class="model-rating" title="' +
+    esc(hint) +
+    '">' +
+    (best ? ratingNumber.format(best.score) : '—') +
+    '</span>'
+  )
+}
+
 const effortHelp = {
   ultra: {
     summary: 'Автоматическое делегирование задач',
@@ -271,6 +368,7 @@ function renderEffort() {
     $('#pick-model').innerHTML = esc(m.name || model) + I('chev')
   $('#reset-effort').title = 'По умолчанию — ' + levelName(m.effort || m.efforts[0])
   moveDots(n, index)
+  updateComparison()
   const help = effortHelp[effort]
   const summary = $('#reason-summary')
   summary.inert = !help
@@ -599,6 +697,7 @@ function modelMenu(b, older = false) {
           esc(m.name || m.model) +
           '</span>' +
           gap +
+          modelRating(m) +
           '<span class="model-size">' +
           (size ? fmt(size) : '—') +
           '</span>' +
@@ -625,9 +724,13 @@ function modelMenu(b, older = false) {
     '<button class="model-versions">' +
     (older ? I('back') + 'Старые версии' : 'Старые версии' + gap + I('chev')) +
     '</button>'
+  const heading =
+    '<div class="model-columns"><span>Модель</span>' +
+    gap +
+    '<span title="Лучший результат модели в Bug Hunt Bench из 105">Bug Hunt · макс.</span><span>Контекст</span></div>'
   const content = older
-    ? nav + list
-    : list + (previous.length ? nav : '') + toggle + '<div class="long-note">' + note + '</div>'
+    ? nav + heading + list
+    : heading + list + (previous.length ? nav : '') + toggle + '<div class="long-note">' + note + '</div>'
   menu(b, '<div class="model-menu">' + content + '</div>')
   const versions = pop.querySelector('.model-versions')
   if (versions) {
@@ -1884,6 +1987,16 @@ client.on(async (type, data) => {
     document.querySelectorAll('[data-menu]').forEach((b) => b.setAttribute('aria-expanded', 'false'))
   if (type === 'stage') stage(data)
   if (type === 'install') $('#check [role=status]').textContent = 'Загрузка Codex CLI…'
+  if (type === 'ratings') {
+    ratings = data
+    if (reasoning.matches(':popover-open')) updateComparison()
+    if (pop.querySelector('.model-menu')) {
+      for (const button of pop.querySelectorAll('.model-option')) {
+        const m = models.find((x) => 'model:' + x.model === button.dataset.action)
+        if (m) button.querySelector('.model-rating').outerHTML = modelRating(m)
+      }
+    }
+  }
   if (type === 'log') $('pre').textContent += data + '\n'
   if (type === 'signed') await enter(data)
   if (type === 'failure') {

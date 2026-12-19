@@ -2492,3 +2492,84 @@ body:has(main:not([hidden])) {
     box-shadow: 0 0 14px var(--glow);
   }
 }
+@scope (main) {
+  .model-columns {
+    display: flex;
+    align-items: center;
+    padding: 4px 34px 6px 10px;
+    font-size: 11px;
+    color: #aaa;
+    gap: 9px;
+  }
+  .model-columns span:last-child,
+  #pop .model-menu .model-size {
+    width: 64px;
+    text-align: right;
+    margin: 0;
+  }
+  .model-rating {
+    color: #b4dcd6;
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+  }
+  #benchmark {
+    margin-top: 11px;
+    border-top: 1px solid #ffffff14;
+    border-radius: 0;
+    gap: 4px;
+    width: 100%;
+    font-size: 11px;
+    padding: 8px 1px 0;
+    color: #bbb;
+  }
+  #benchmark b {
+    color: var(--glow);
+    font-weight: 600;
+  }
+  #benchmark:hover {
+    color: white;
+    background: transparent;
+  }
+  #benchmark svg {
+    height: 13px;
+    width: 13px;
+  }
+  #benchmark-details {
+    position: fixed;
+    inset: auto;
+    bottom: calc(anchor(--reason-panel top) + 8px);
+    left: anchor(--reason-panel center);
+    translate: -50% 0;
+    margin: 0;
+    width: 286px;
+    padding: 14px;
+    background: #242424;
+    color: #eee;
+    border: 1px solid #484848;
+    border-radius: 12px;
+    box-shadow: 0 8px 26px #0006;
+    font-size: 12px;
+    line-height: 1.45;
+    max-height: calc(100vh - 260px);
+    overflow: auto;
+  }
+  #benchmark-details small {
+    display: block;
+    font-size: 11px;
+    margin-top: 8px;
+  }
+  #benchmark-details .row {
+    margin-top: 7px;
+    gap: 6px;
+  }
+  #benchmark-details strong {
+    color: var(--a);
+    font-variant-numeric: tabular-nums;
+  }
+  #benchmark-link {
+    color: var(--a);
+    padding: 4px 0 0;
+    margin-top: 4px;
+    font-size: 12px;
+  }
+}

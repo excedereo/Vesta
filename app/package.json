@@ -5,7 +5,7 @@
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
-    "test": "node --test ../context-test.cjs ../preview-test.cjs",
+    "test": "node --test ../context-test.cjs ../preview-test.cjs ../ratings-test.cjs",
     "test:cli": "node ../test.cjs",
     "setup": "install-electron"
   },

@@ -43,6 +43,9 @@ function managed(id) {
   return dir
 }
 async function init() {
+  require('./ratings.cjs')
+    .refresh(root, emit)
+    .catch(() => emit('log', 'Рейтинги моделей недоступны'))
   if (fs.existsSync(file)) state = JSON.parse(fs.readFileSync(file))
   emit('log', 'Windows ' + os.release() + ' · ' + process.arch + ' · Electron ' + process.versions.electron)
   emit('stage', 1)
@@ -568,6 +571,7 @@ ipcMain.handle('action', async (event, op, arg) => {
   if (event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame)
     throw Error('Доступ запрещён')
   if (op === 'menu') return popupMenu(arg)
+  if (op === 'benchmark') return shell.openExternal('https://github.com/phuryn/bug-hunt-bench')
   if (op === 'profileLimits') return profileLimits(arg)
   if (op === 'manageUsage') return shell.openExternal('https://chatgpt.com/codex/settings/usage')
   if (op === 'refreshLimits' && current) return refreshLimits(current, state.active)
