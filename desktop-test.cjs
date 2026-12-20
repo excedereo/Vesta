@@ -14,16 +14,20 @@ process.env.CODEX_HOME = home
 app.disableHardwareAcceleration()
 const gates = new Map()
 let expectCompaction = false
+let resumedRequest
 const requests = []
 const provider = http.createServer(async (req, res) => {
   if (!req.url.endsWith('/responses')) return res.writeHead(404).end()
   const buffers = []
   for await (const chunk of req) buffers.push(chunk)
   const data = Buffer.concat(buffers).toString()
-  const name = expectCompaction
-    ? 'compact'
-    : ['alpha', 'bravo', 'charlie', 'delta', 'echo'].find((n) => data.includes('TEST_' + n)) ||
-      (data.includes('FOLLOW_UP') && 'alpha')
+  if (data.includes('VERIFY_SELECTION')) resumedRequest = JSON.parse(data)
+  const name = data.includes('VERIFY_SELECTION')
+    ? 'resume'
+    : expectCompaction
+      ? 'compact'
+      : ['alpha', 'bravo', 'charlie', 'delta', 'echo'].find((n) => data.includes('TEST_' + n)) ||
+        (data.includes('FOLLOW_UP') && 'alpha')
   expectCompaction = false
   if (!name) return res.writeHead(400).end()
   requests.push(name)
@@ -73,6 +77,16 @@ shell.openExternal = async (url) => {
 }
 Server.prototype.call = function (method, params) {
   if (this.home === home) systemServer = this
+  if (method === 'model/list')
+    return Promise.resolve({
+      data: ['gpt-5.2', 'gpt-5.1'].map((model, i) => ({
+        model,
+        displayName: model,
+        isDefault: i === 0,
+        defaultReasoningEffort: 'medium',
+        supportedReasoningEfforts: ['low', 'medium', 'high'].map((reasoningEffort) => ({ reasoningEffort })),
+      })),
+    })
   if (method === 'account/login/start') {
     loginStart.resolve()
     return loginReady.promise
@@ -144,6 +158,12 @@ async function send(name) {
   )
   return run('id')
 }
+async function contextMenu(key) {
+  await run(
+    `document.querySelector('nav [data-action="go:${key}"]').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true, clientX:120,clientY:240}))`,
+  )
+  assert.ok(await run("!pop.hidden && !!pop.querySelector('.chat-actions')"))
+}
 async function test() {
   await new Promise((resolve) => provider.listen(0, '127.0.0.1', resolve))
   fs.mkdirSync(path.join(home, 'sessions'), { recursive: true })
@@ -173,6 +193,8 @@ wire_api="responses"
     "typeof openChat==='function' && !document.querySelector('main').hidden && !loading && models.length>0",
   )
   await run("act('mode:read')")
+  await run("act('model:gpt-5.1')")
+  await run("changeEffort('high')")
   const a = await send('alpha')
   const png = fs.readFileSync(path.join(__dirname, 'app/build-resources/icon.png')).toString('base64')
   await run(
@@ -180,10 +202,15 @@ wire_api="responses"
   )
   await run("text.value='draft A';act('new')")
   assert.equal(await run('files.length'), 0)
+  await run("act('model:gpt-5.2')")
+  await run("changeEffort('low')")
   const b = await send('bravo')
   assert.ok(await run("running.live.textContent.includes('Проверяю файлы.')"))
   assert.notEqual(a, b)
   assert.equal(await run("document.querySelectorAll('nav .working').length"), 2)
+  await contextMenu(a)
+  assert.equal(await run("pop.querySelectorAll('button:disabled').length"), 2)
+  await run('hide()')
   assert.ok(await run("document.querySelector('#profile').disabled"))
   win.close()
   await until("notice.open && notice.innerText.includes('2')")
@@ -195,6 +222,7 @@ wire_api="responses"
   assert.ok(await run("!notice.open && document.querySelector('#toast').innerText.includes('задач')"))
   await run("text.value='draft B';act('go:" + a + "')")
   assert.equal(await run('text.value'), 'draft A')
+  assert.deepEqual(await run('[model,effort]'), ['gpt-5.1', 'high'])
   assert.equal(await run('files[0].name'), 'preview.png')
   await run("act('remove:0')")
   assert.equal(await run("running.live.textContent.includes('REPLY_bravo')"), false)
@@ -212,6 +240,7 @@ wire_api="responses"
   await until("document.querySelector('#content').innerText.includes('FOLLOWUP_DONE')")
   assert.equal(await run('usageInfo?.used'), 105)
   assert.equal(await run('finished.size'), 0)
+  assert.deepEqual(await run('[model,effort]'), ['gpt-5.1', 'high'])
   expectCompaction = true
   await run('compactNow()')
   await until('running?.turn && running.compacting && jobs.size === 2')
@@ -252,6 +281,59 @@ wire_api="responses"
   await run("act('go:" + b + "')")
   assert.equal(await run("document.querySelector('.work').open"), false)
   assert.equal(await run("document.querySelector('.reply').textContent"), 'REPLY_bravo')
+  assert.deepEqual(await run('[currentChat().model,currentChat().effort]'), ['gpt-5.2', 'low'])
+  assert.deepEqual(await run('[model,effort]'), ['gpt-5.2', 'low'])
+  await run("localStorage.removeItem('vesta.selection.' + id);pref('effort.gpt-5.2','high')")
+  await run("act('go:" + a + "')")
+  assert.deepEqual(await run('[model,effort]'), ['gpt-5.1', 'high'])
+  await run("act('model:gpt-5.2')")
+  await run("changeEffort('high')")
+  await run("act('go:" + b + "')")
+  assert.deepEqual(await run('[model,effort]'), ['gpt-5.2', 'low'])
+  await run("act('go:" + a + "')")
+  assert.deepEqual(await run('[model,effort]'), ['gpt-5.2', 'high'])
+  await run("act('go:" + b + "')")
+  await contextMenu(a)
+  assert.equal(await run('id'), b)
+  await run('pop.querySelector(\'[data-action^="fork:"]\').click()')
+  await until("!loading && id && id !== '" + a + "' && id !== '" + b + "'")
+  const fork = await run('id')
+  assert.deepEqual(await run('[model,effort]'), ['gpt-5.2', 'high'])
+  await run("act('go:" + b + "')")
+  await contextMenu(fork)
+  await run("pop.querySelector('.delete-chat').click()")
+  await until('notice.open')
+  await run("notice.close('cancel')")
+  assert.ok(await run("chats.some(c=>c.id==='" + fork + "')"))
+  await contextMenu(fork)
+  await run("pop.querySelector('.delete-chat').click()")
+  await until('notice.open')
+  await run("notice.close('accept')")
+  await until("!loading && !chats.some(c=>c.id==='" + fork + "')")
+  await run('refresh()')
+  assert.ok(await run("!chats.some(c=>c.id==='" + fork + "') && !trail.includes('" + fork + "')"))
+  assert.equal(await run('id'), b)
+  assert.equal(await run('text.value'), 'draft B')
+  await run("act('go:" + a + "')")
+  await run("act('fork')")
+  const secondFork = await run('id')
+  assert.notEqual(secondFork, a)
+  await contextMenu(secondFork)
+  await run('pop.querySelector(\'[data-action^="pin:"]\').click()')
+  assert.equal(await run('pinned.has(id)'), true)
+  await contextMenu(secondFork)
+  await run("pop.querySelector('.delete-chat').click()")
+  await until('notice.open')
+  await run("notice.close('accept')")
+  await until('!loading && id===null')
+  assert.equal(await run("pinned.has('" + secondFork + "') || trail.includes('" + secondFork + "')"), false)
+  await run('refresh()')
+  assert.equal(await run("chats.some(c=>c.id==='" + secondFork + "')"), false)
+  await run("act('back')")
+  assert.equal(await run('id'), a)
+  assert.deepEqual(await run('[model,effort]'), ['gpt-5.2', 'high'])
+  await run("act('go:" + b + "')")
+  assert.equal(await run('text.value'), 'draft B')
   await run('updateButton.click()')
   assert.ok(await run("notice.open && notice.innerText.includes('черновики')"))
   await run('notice.close()')
@@ -284,8 +366,25 @@ wire_api="responses"
   assert.equal(await run("document.querySelectorAll('nav .task-badge.failed').length"), 1)
   assert.match(await run("document.querySelector('#error').textContent"), /Связь/)
   assert.deepEqual(requests.slice(5), ['delta', 'echo'])
+  await run('refresh()')
+  await run("act('go:" + a + "')")
+  await run("text.value='VERIFY_SELECTION';send()")
+  await until("running?.live.textContent.includes('REPLY_resume')")
+  gates.get('resume').resolve()
+  await until('!running && !loading')
+  assert.equal(resumedRequest.model, 'gpt-5.2')
+  assert.equal(resumedRequest.reasoning.effort, 'high')
+  await run(
+    "window.availableModels=models; models=models.filter(m=>m.model!=='gpt-5.2');restoreSelection();text.value='Do not send';send()",
+  )
+  assert.deepEqual(await run('[model,text.value,!!running]'), ['gpt-5.2', 'Do not send', false])
+  await run("models=window.availableModels;restoreSelection();text.value=''")
+  await run("act('go:" + b + "')")
+  assert.deepEqual(await run('[model,effort]'), ['gpt-5.2', 'low'])
+  await run("act('go:" + a + "')")
+  assert.deepEqual(await run('[model,effort]'), ['gpt-5.2', 'high'])
   console.log(
-    'PASS parallel chats, drafts, attachments, steering, background completion, compaction, targeted stop, restart guards, login cancellation, disconnection and recovery without replay',
+    'PASS parallel chats, thread models and efforts, context menu, branches, deletion, drafts, attachments, steering, background completion, compaction, targeted stop, restart guards, login cancellation, disconnection and recovery without replay',
   )
 }
 const timeout = setTimeout(() => {

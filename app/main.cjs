@@ -521,7 +521,7 @@ async function list() {
   if (result.errors.length) throw Error(result.errors[0])
   previousLabels = undefined
   index = result.index
-  return [...index.values()].map(({ id, title, updatedAt, cwd, section, model, parent }) => {
+  return [...index.values()].map(({ id, title, updatedAt, cwd, section, model, effort, parent }) => {
     const folder =
       cwd && cwd !== p.join(root, 'workspace') && !/[\\/]Codex[\\/]\d{4}-\d\d-\d\d[\\/]/i.test(cwd)
         ? p.basename(cwd)
@@ -532,6 +532,7 @@ async function list() {
       updatedAt,
       cwd,
       model,
+      effort,
       project: section || folder,
       home: cwd === p.join(root, 'workspace'),
     }
@@ -905,7 +906,9 @@ ipcMain.handle('action', async (event, op, arg) => {
   // Recover the connection for the next operation. Never replay a submitted turn.
   if (
     current?.dead &&
-    ['list', 'read', 'recent', 'models', 'send', 'fork', 'compact', 'refreshLimits'].includes(op)
+    ['list', 'read', 'recent', 'models', 'send', 'fork', 'deleteChat', 'compact', 'refreshLimits'].includes(
+      op,
+    )
   ) {
     if (pending || lock) throw Error('Дождись завершения текущей операции')
     reconnecting ??= reconnect(current).finally(() => {
@@ -993,13 +996,38 @@ ipcMain.handle('action', async (event, op, arg) => {
         return await add(arg)
       case 'folder':
         return await chooseFolder()
+      case 'deleteChat': {
+        if (!index.has(arg)) throw Error('Чат не найден')
+        if (turns.has(arg)) throw Error('Дождись завершения задачи в этом чате')
+        await current.call('thread/delete', { threadId: arg })
+        index.delete(arg)
+        sessions.invalidate(arg)
+        if (earlier?.id === arg) earlier = null
+        current.threadWindows?.delete(arg)
+        current.compactLimits?.delete(arg)
+        return
+      }
       case 'fork': {
-        if (!index.has(arg)) throw Error('Открой чат для создания ветки')
+        const { id, model, effort } = arg
+        if (!index.has(id)) throw Error('Чат не найден')
+        if (turns.has(id)) throw Error('Дождись завершения задачи в этом чате')
         const { thread: branch } = await current.call('thread/fork', {
-          threadId: arg,
+          threadId: id,
+          model: model || undefined,
+          config: effort ? { model_reasoning_effort: effort } : undefined,
           excludeTurns: true,
           sandbox: 'read-only',
           approvalPolicy: 'never',
+        })
+        index.set(branch.id, {
+          id: branch.id,
+          title: branch.name || index.get(id)?.title,
+          parent: id,
+          path: branch.path,
+          cwd: branch.cwd,
+          model,
+          effort,
+          provisional: true,
         })
         return branch.id
       }

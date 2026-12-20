@@ -395,7 +395,7 @@ function changeEffort(value) {
   const m = models.find((x) => x.model === model)
   if (running || loading || inactive || !m?.efforts.includes(value)) return
   effort = value
-  pref('effort.' + model, value)
+  saveSelection()
   const badge = $('#effort')
   const width = badge.getBoundingClientRect().width
   smoothLabel(badge, levelName(value))
@@ -548,14 +548,34 @@ function header() {
     icon('drawer', 'right', 'Сведения о чате')
   if (pinned.has(id)) $('[data-action=pin]').classList.add('pinned')
 }
-function chooseModel(name) {
-  const m = models.find((x) => x.model === name) || models.find((x) => x.default) || models[0]
-  model = m?.model || ''
+function chatSelection(chat) {
+  const saved = getPref('selection.' + chat.id, null)
+  if (saved?.pending || (!chat.model && saved)) return saved
+  return {
+    model: chat.model,
+    effort: chat.effort ?? (saved?.model === chat.model ? saved?.effort : null),
+  }
+}
+function saveSelection() {
+  if (id) pref('selection.' + id, { model, effort, pending: true })
+  else {
+    pref('model', model)
+    pref('effort.' + model, effort)
+  }
+}
+function chooseModel(name, level) {
+  let m = models.find((x) => x.model === name)
+  if (!m && (!id || !name)) m = models.find((x) => x.default) || models[0]
+  model = m?.model || name || ''
   fast = !!m?.fastTier && getPref(fastKey(), false) === true
-  effort = preferredEffort(m)
+  effort = !m ? level || '' : m.efforts.includes(level) ? level : preferredEffort(m)
+}
+function restoreSelection() {
+  const selection = id ? chatSelection(currentChat() || { id }) : { model: getPref('model', '') }
+  chooseModel(selection.model, selection.effort)
 }
 function preferredEffort(m) {
-  const saved = getPref('effort.' + m?.model, '')
+  const saved = id ? '' : getPref('effort.' + m?.model, '')
   return m?.efforts.includes(saved) ? saved : m?.efforts.includes(m.effort) ? m.effort : m?.efforts[0] || ''
 }
 function tools() {
@@ -1314,7 +1334,7 @@ async function openChat(key, record = true, initial = false) {
       fast = pending.fast
       mode = pending.mode
     } else {
-      chooseModel(status?.model || currentChat()?.model || getPref('model', ''))
+      restoreSelection()
       const saved = getPref('accessMode', 'full')
       mode = Object.hasOwn(access, saved) ? saved : 'read'
     }
@@ -1360,6 +1380,7 @@ async function openChat(key, record = true, initial = false) {
 }
 
 function hide() {
+  $('nav .context-target')?.classList.remove('context-target')
   if (ratingDetails.matches(':popover-open')) ratingDetails.hidePopover()
   if (reasoning.matches(':popover-open')) reasoning.hidePopover()
   if (accessMenu.matches(':popover-open')) accessMenu.hidePopover()
@@ -1661,6 +1682,93 @@ function search() {
   q.oninput()
   q.focus()
 }
+function chatActions(key) {
+  const action = (name, glyph, label) =>
+    btn(name + ':' + key, I(glyph) + label, name === 'deleteChat' ? 'delete-chat' : '')
+  return (
+    '<div class="chat-actions">' +
+    action('fork', 'branch', 'Создать ветку') +
+    action('pin', 'pin', pinned.has(key) ? 'Открепить чат' : 'Закрепить чат') +
+    action('deleteChat', 'trash', 'Удалить чат') +
+    '</div>'
+  )
+}
+function chatMenu(key, anchor, extra = '') {
+  menu(anchor, chatActions(key) + extra)
+  if (jobs.has(key) || (running && id === key)) {
+    for (const button of pop.querySelectorAll('[data-action^="fork:"], .delete-chat')) {
+      button.disabled = true
+      button.title = 'Дождись завершения задачи в этом чате'
+    }
+  }
+}
+document.addEventListener('contextmenu', (event) => {
+  const row = event.target.closest('nav [data-action^="go:"], #results [data-action^="go:"]')
+  if (!row) {
+    if (pop.querySelector('.chat-actions')) hide()
+    return
+  }
+  event.preventDefault()
+  if (loading || inactive) return
+  const key = row.dataset.action.slice(3)
+  const { clientX: left, clientY: top } = event
+  hide()
+  row.classList.add('context-target')
+  chatMenu(key, { getBoundingClientRect: () => ({ left, top, bottom: top }) })
+  pop.querySelector('button:enabled')?.focus({ preventScroll: true })
+})
+pop.addEventListener('keydown', (event) => {
+  if (!pop.querySelector('.chat-actions') || !['ArrowUp', 'ArrowDown'].includes(event.key)) return
+  event.preventDefault()
+  const options = [...pop.querySelectorAll('button:enabled')]
+  const next = options.indexOf(document.activeElement) + (event.key === 'ArrowUp' ? -1 : 1)
+  options.at(next % options.length)?.focus()
+})
+async function deleteChat(key) {
+  const chat = chats.find((c) => c.id === key)
+  if (!chat) return
+  const title = chat.title.length > 100 ? chat.title.slice(0, 100) + '…' : chat.title
+  if (
+    !(await ask(
+      'Удалить чат?',
+      '«' + title + '» исчезнет из общей истории всех аккаунтов на этом компьютере. Восстановить чат нельзя.',
+      'Удалить',
+      true,
+    ))
+  )
+    return
+  if (loading || jobs.has(key) || running?.starting || running?.steering)
+    return toast('Дождись завершения текущей операции')
+  loading = true
+  tools()
+  try {
+    await call('deleteChat', key)
+  } finally {
+    loading = false
+    tools()
+  }
+  chats = chats.filter((c) => c.id !== key)
+  finished.delete(key)
+  if (pinned.delete(key)) pref('pins', [...pinned])
+  localStorage.removeItem('vesta.selection.' + key)
+  const removed = key === id ? files : drafts.get(key)?.files
+  drafts.delete(key)
+  if (id === key) {
+    text.value = ''
+    files = []
+    drawer.hidden = true
+    if (at && trail[at - 1] === null) {
+      trail.splice(at, 1)
+      at--
+    } else trail[at] = null
+    await openChat(null, false)
+  }
+  at -= trail.slice(0, at).filter((x) => x === key).length
+  trail = trail.filter((x) => x !== key)
+  nav()
+  toast('Чат удалён')
+  await Promise.all((removed || []).map((file) => call('discardAttachment', file.id)))
+}
 async function act(k, b) {
   const pos = k.indexOf(':'),
     a = pos < 0 ? k : k.slice(0, pos),
@@ -1669,7 +1777,7 @@ async function act(k, b) {
     return toast('Сначала дождись завершения задач во всех чатах')
   if (opening && (a === 'go' || a === 'new')) return openChat(a === 'go' ? v : null)
   if (
-    ['fork', 'folder', 'profile', 'switch', 'logout', 'add', 'mode', 'model', 'extended'].includes(a) &&
+    ['folder', 'profile', 'switch', 'logout', 'add', 'mode', 'model', 'extended'].includes(a) &&
     (running || loading)
   )
     return toast('Дождись завершения текущей операции')
@@ -1694,14 +1802,16 @@ async function act(k, b) {
       pref('folded', [...folded])
       nav()
       break
-    case 'pin':
-      if (id) {
-        pinned.has(id) ? pinned.delete(id) : pinned.add(id)
+    case 'pin': {
+      const key = v || id
+      if (chats.some((c) => c.id === key)) {
+        pinned.has(key) ? pinned.delete(key) : pinned.add(key)
         pref('pins', [...pinned])
         nav()
         header()
       }
       break
+    }
     case 'search':
       return search()
     case 'sort':
@@ -1718,6 +1828,10 @@ async function act(k, b) {
     case 'refresh':
       if (!running && !loading) {
         await refresh()
+        if (!running && !loading) {
+          restoreSelection()
+          tools()
+        }
         toast('История обновлена')
       }
       break
@@ -1736,13 +1850,21 @@ async function act(k, b) {
       pref('wide', wide)
       sync()
       break
+    case 'deleteChat':
     case 'fork': {
-      if (!id) return toast('Сначала открой чат')
+      const key = v || id
+      const chat = chats.find((c) => c.id === key)
+      if (!chat) return toast('Сначала открой чат')
+      if (loading || inactive || attaching || jobs.has(key) || running?.starting || running?.steering)
+        return toast('Дождись завершения текущей операции')
+      if (a === 'deleteChat') return deleteChat(key)
+      const selection = key === id ? { model, effort } : chatSelection(chat)
       loading = true
       tools()
       let next
       try {
-        next = await call('fork', id)
+        next = await call('fork', { id: key, model: selection.model, effort: selection.effort })
+        if (selection.model) pref('selection.' + next, { ...selection, pending: true })
         await refresh()
       } finally {
         loading = false
@@ -1752,16 +1874,15 @@ async function act(k, b) {
       return
     }
     case 'options':
+      if (id)
+        return chatMenu(
+          id,
+          b,
+          btn('drawer', I('file') + 'Сведения о чате') + btn('width', I('panel') + 'Изменить ширину чата'),
+        )
       return opts(b, [
-        ...(id
-          ? [
-              ['fork', 'Создать ветку'],
-              ['pin', pinned.has(id) ? 'Открепить чат' : 'Закрепить чат'],
-            ]
-          : [
-              ['folder', 'Выбрать папку'],
-              ['resetFolder', 'Папка Vesta'],
-            ]),
+        ['folder', 'Выбрать папку'],
+        ['resetFolder', 'Папка Vesta'],
         ['drawer', 'Сведения о чате'],
         ['width', 'Изменить ширину чата'],
       ])
@@ -1839,8 +1960,10 @@ async function act(k, b) {
     case 'model':
       if (!models.length) return toast('Codex не вернул список моделей')
       if (!v) return modelMenu($('#model') || b)
-      chooseModel(v)
-      pref('model', model)
+      if (v !== model) {
+        chooseModel(v)
+        saveSelection()
+      }
       tools()
       break
     case 'suggest':
@@ -1884,6 +2007,7 @@ document.addEventListener('click', (e) => {
   if (commands.contains(e.target) || ratingDetails.contains(e.target)) return
   if (e.target.closest('#reasoning') && !e.target.closest('#pick-model')) return
   if (e.target.closest('#mode,#model[popovertarget]')) {
+    $('nav .context-target')?.classList.remove('context-target')
     pop.hidden = true
     pop.replaceChildren()
     return
@@ -2704,7 +2828,7 @@ async function enter(data) {
     .then((result) => {
       if (active !== who) return
       models = result
-      if (!running) chooseModel(currentChat()?.model || getPref('model', ''))
+      if (!running) restoreSelection()
       tools()
     })
     .catch(() => {})
@@ -2720,8 +2844,10 @@ async function enter(data) {
     !historyToken &&
     (!id || (next && previous && next.updatedAt != null && next.updatedAt === previous.updatedAt))
   ) {
+    restoreSelection()
     nav()
     header()
+    tools()
     return
   }
   await openChat(next ? id : null, true, true)
@@ -2970,10 +3096,12 @@ async function send() {
     return toast('Введи / для списка команд')
   }
   if (loading || inactive || (!value && !files.length)) return
+  if (!models.length) return toast('Список моделей пока недоступен')
+  const selectedModel = models.find((m) => m.model === model)
+  if (!selectedModel) return toast('Модель этого чата недоступна. Выбери другую модель.')
   hide()
   if (usageInfo) usageInfo.live = false
   const prior = id
-  const selectedModel = models.find((m) => m.model === model)
   const windowChoice = choice(selectedModel)
   const draftKey = contextKey()
   const selected = files
@@ -3161,7 +3289,11 @@ function taskStarted(job, key) {
   jobs.set(key, job)
   const index = chats.findIndex((chat) => chat.id === key)
   if (index > 0) chats.unshift(...chats.splice(index, 1))
-  if (index >= 0 && job.model) chats[0].model = job.model
+  if (job.model && !job.compacting) {
+    const selection = { model: job.model, effort: job.effort }
+    if (index >= 0) Object.assign(chats[0], selection)
+    pref('selection.' + key, selection)
+  }
   if (job.usage?.live) showUsage(job.usage)
   nav()
   header()
@@ -3181,7 +3313,6 @@ async function finishTask(job) {
       finished.set(job.key, {
         error: job.error,
         usage: job.usage?.live ? job.usage : null,
-        model: job.model,
       })
     nav()
     if (opening) highlightChat(opening.key)

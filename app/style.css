@@ -1523,6 +1523,24 @@ dialog[open] h2::before {
   #pop button svg {
     width: 15px;
   }
+  #pop:has(.chat-actions) {
+    min-width: 174px;
+  }
+  #pop .chat-actions button {
+    padding: 8px 10px;
+    gap: 10px;
+  }
+  #pop .delete-chat {
+    color: #ff918c;
+  }
+  #pop .delete-chat:enabled:hover {
+    background: #fa6f691a;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    #pop:has(.chat-actions) {
+      animation: chat-menu-in 120ms ease-out;
+    }
+  }
   #pop b {
     font-weight: 550;
   }
@@ -2159,6 +2177,12 @@ body:has(main:not([hidden])) {
   }
   #account-actions button:hover {
     background: #77decb14;
+  }
+}
+@keyframes chat-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.98);
   }
 }
 @keyframes openAccounts {
@@ -2873,7 +2897,8 @@ body:has(main:not([hidden])) {
 }
 
 @scope (main) {
-  nav button[data-action^='go:']:hover {
+  nav button[data-action^='go:']:hover,
+  nav button.context-target {
     color: #f6f6f6;
     background-color: #ffffff10;
   }

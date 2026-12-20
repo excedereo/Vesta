@@ -124,7 +124,7 @@ async function history(servers, previousLabels) {
           if (!index.has(t.id) || index.get(t.id).updatedAt < t.updatedAt)
             index.set(t.id, {
               id: t.id,
-              parent: t.forkedFromId,
+              parent: t.forkedFromId || prior?.parent,
               title: t.name || prior?.title || previewTitle(t.preview),
               updatedAt: t.updatedAt,
               recencyAt: t.recencyAt ?? t.updatedAt,
@@ -133,6 +133,7 @@ async function history(servers, previousLabels) {
               cwd: t.cwd,
               section: t.section?.name || prior?.section,
               model: t.model,
+              effort: t.reasoningEffort,
             })
         }
         cursor = page.nextCursor
