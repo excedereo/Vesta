@@ -5,7 +5,7 @@
 - Следите за ходом задач, уточняйте запросы и просматривайте изменения файлов прямо в чате.
 - Выбирайте модель и уровень мышления, следите за лимитами и заполнением контекста.
 
-[Запуск из исходников](wiki/Development.md) · [Установка и вход](wiki/Getting-started.md) · [Wiki](wiki/Home.md) · [Релизы](https://github.com/excedereo/Vesta/releases)
+[Запуск из исходников](https://github.com/excedereo/Vesta/wiki/Development) · [Установка и вход](https://github.com/excedereo/Vesta/wiki/Getting-started) · [Wiki](https://github.com/excedereo/Vesta/wiki) · [Релизы](https://github.com/excedereo/Vesta/releases)
 
 > [!IMPORTANT]
 > По умолчанию включён **полный доступ**. Codex может выполнять команды, обращаться к сети и менять файлы за пределами проекта без дополнительного подтверждения. Режим можно изменить под полем сообщения.
