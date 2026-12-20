@@ -513,7 +513,8 @@ async function userInput(text, files) {
 }
 async function list() {
   const server = current
-  const result = await history([server], previousLabels ?? index)
+  const owner = state.shared && p.dirname(state.shared)
+  const result = await history([server], previousLabels ?? index, owner !== server.home ? owner : null)
   if (server !== current) throw Error('Аккаунт изменился')
   for (const [key, entry] of index) {
     if ((turns.has(key) || entry.provisional) && !result.index.has(key)) result.index.set(key, entry)

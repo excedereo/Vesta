@@ -154,6 +154,35 @@ test('Shared threads retain labels across accounts without importing missing thr
   assert.equal(index.has('other'), false)
 })
 
+test('Cold start restores only missing labels for visible shared conversations', async (t) => {
+  const home = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'vesta-labels-'))
+  t.after(() => fs.promises.rm(home, { recursive: true, force: true }))
+  const { DatabaseSync } = require('node:sqlite')
+  const db = new DatabaseSync(path.join(home, 'state_5.sqlite'))
+  db.exec(`
+    CREATE TABLE threads(id TEXT, name TEXT, thread_section_id TEXT, archived INTEGER);
+    CREATE TABLE thread_sections(id TEXT, name TEXT);
+    INSERT INTO thread_sections VALUES ('1', 'Project');
+    INSERT INTO threads VALUES ('a','Saved','1',0),('b','Older','1',0),('c','Private','1',0);
+  `)
+  db.close()
+  const data = [
+    { id: 'a', preview: 'First message', model: 'luna' },
+    { id: 'b', name: 'Current', section: { name: 'Current section' } },
+  ]
+  const server = { call: async () => ({ data }) }
+  const { index } = await history([server], null, home)
+  assert.equal(index.get('a').title, 'Saved')
+  assert.equal(index.get('a').section, 'Project')
+  assert.equal(index.get('a').model, 'luna')
+  assert.equal(index.get('b').title, 'Current')
+  assert.equal(index.get('b').section, 'Current section')
+  assert.equal(index.has('c'), false)
+  fs.writeFileSync(path.join(home, 'state_10.sqlite'), 'invalid')
+  const fallback = await history([server], null, home)
+  assert.equal(fallback.index.get('a').title, 'First message')
+})
+
 test('Recent chats follow Codex recency even when another thread was updated later', async () => {
   const { index, errors } = await history([
     {

@@ -1,4 +1,5 @@
 const { spawn } = require('node:child_process')
+const path = require('node:path')
 const fs = require('node:fs'),
   readline = require('node:readline')
 class Server {
@@ -96,8 +97,35 @@ function previewTitle(preview = '') {
   return request.trim().replace(/^>\s*/, '').split(/\r?\n/)[0].slice(0, 180) || 'Новый чат'
 }
 
-async function history(servers, previousLabels) {
+// Shared session files do not include Codex's profile-local titles and sections.
+async function sharedLabels(home) {
+  const labels = new Map()
+  let db
+  try {
+    const files = await fs.promises.readdir(home)
+    const file = files
+      .filter((name) => /^state_\d+\.sqlite$/.test(name))
+      .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0]
+    if (!file) return labels
+    const { DatabaseSync } = require('node:sqlite')
+    db = new DatabaseSync(path.join(home, file), { readOnly: true })
+    const rows = db.prepare(
+      'SELECT t.id, t.name AS title, s.name AS section FROM threads t ' +
+        'LEFT JOIN thread_sections s ON s.id = t.thread_section_id ' +
+        'WHERE t.archived = 0 AND (t.name IS NOT NULL OR s.name IS NOT NULL)',
+    )
+    for (const row of rows.iterate()) labels.set(row.id, row)
+  } catch {
+    // Missing or incompatible state databases must not block opening chats.
+  } finally {
+    db?.close()
+  }
+  return labels
+}
+
+async function history(servers, previousLabels, sharedHome) {
   const index = new Map()
+  const labels = sharedHome ? await sharedLabels(sharedHome) : null
   const results = await Promise.allSettled(
     servers.map(async (server) => {
       await server.ready
@@ -121,17 +149,18 @@ async function history(servers, previousLabels) {
         }
         for (const t of page.data) {
           const prior = previousLabels?.get(t.id)
+          const shared = labels?.get(t.id)
           if (!index.has(t.id) || index.get(t.id).updatedAt < t.updatedAt)
             index.set(t.id, {
               id: t.id,
               parent: t.forkedFromId || prior?.parent,
-              title: t.name || prior?.title || previewTitle(t.preview),
+              title: t.name || shared?.title || prior?.title || previewTitle(t.preview),
               updatedAt: t.updatedAt,
               recencyAt: t.recencyAt ?? t.updatedAt,
               server,
               path: t.path,
               cwd: t.cwd,
-              section: t.section?.name || prior?.section,
+              section: t.section?.name || shared?.section || prior?.section,
               model: t.model,
               effort: t.reasoningEffort,
             })
