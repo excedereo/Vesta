@@ -1010,6 +1010,47 @@ function picture(src, name, kind, url = '') {
     '"></button>'
   )
 }
+function tableCells(line) {
+  const cells = []
+  let value = ''
+  const row = line.trim().replace(/^\|/, '')
+  for (let i = 0; i < row.length; i++) {
+    if (row[i] === '\\' && row[i + 1] === '|') value += row[++i]
+    else if (row[i] === '\x60' && row.indexOf('\x60', i + 1) !== -1) {
+      const end = row.indexOf('\x60', i + 1)
+      value += row.slice(i, end + 1).replaceAll('\\|', '|')
+      i = end
+    } else if (row[i] === '|') {
+      cells.push(value.trim())
+      value = ''
+    } else value += row[i]
+  }
+  if (value || !row.endsWith('|')) cells.push(value.trim())
+  return cells
+}
+function tableBlock(text, format, paragraph) {
+  if (!text.includes('|') || !text.includes('-')) return paragraph(text)
+  const lines = text.split(/\r?\n/)
+  let start = 0, html = ''
+  for (let i = 1; i < lines.length; i++) {
+    if (!lines[i].includes('|') || !/^[\s:|-]+$/.test(lines[i]) || !lines[i - 1].includes('|')) continue
+    const rules = tableCells(lines[i])
+    if (!rules.length || rules.length > 128 || !rules.every(rule => /^:?-+:?$/.test(rule))) continue
+    const header = tableCells(lines[i - 1])
+    if (header.length !== rules.length) continue
+    if (start < i - 1) html += paragraph(lines.slice(start, i - 1).join('\n'))
+    const row = (cells, tag) => '<tr>' + rules.map((rule, j) => {
+      const align = !rule.endsWith(':') ? 'left' : rule.startsWith(':') ? 'center' : 'right'
+      return '<' + tag + ' class="cell-' + align + '">' + format(cells[j] || '') + '</' + tag + '>'
+    }).join('') + '</tr>'
+    html += '<div class="table-scroll" tabindex="0"><table><thead>' + row(header, 'th') + '</thead><tbody>'
+    while (i + 1 < lines.length && lines[i + 1].includes('|')) html += row(tableCells(lines[++i]), 'td')
+    html += '</tbody></table></div>'
+    start = i + 1
+    i++
+  }
+  return html + (start < lines.length ? paragraph(lines.slice(start).join('\n')) : '')
+}
 function markdown(s, pictures = {}) {
   const format = (text) =>
     text
@@ -1028,7 +1069,7 @@ function markdown(s, pictures = {}) {
       return part
         .trim()
         .split(/\r?\n\s*\r?\n/)
-        .map((x) => {
+        .map((block) => tableBlock(block, format, (x) => {
           if (x.includes('](')) {
             const lines = x.split(/\r?\n/)
             const cards = lines.map(fileView.card)
@@ -1051,7 +1092,7 @@ function markdown(s, pictures = {}) {
               .replaceAll('\n', '<br>') +
             '</p>'
           )
-        })
+        }))
         .join('')
     })
     .join('')

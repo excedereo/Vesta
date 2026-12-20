@@ -133,6 +133,17 @@
   width: min(100%, 980px);
   margin: 10px auto;
 }
+.file-body .sheet-grid { max-height: calc(100% - 40px); color: #ddd }
+.sheet-grid thead { position: sticky; top: 0; z-index: 1 }
+.sheet-grid tr > :first-child { position: sticky; left: 0 }
+.file-body .sheet-grid :is(th,td) {
+  padding: 6px 10px;
+  border-right: 1px solid #343434;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.file-body .sheet-grid th { text-align: center; color: #bbb }
+.file-body .sheet-grid td { min-width: 90px }
 .pdf-controls {
   position: sticky;
   top: 0;

@@ -165,13 +165,15 @@ const fileView = (() => {
       } else if (file.kind === 'pdf') {
         await pdf(body, file.data, signal)
       } else if (file.kind === 'office' || file.kind === 'text') {
-        const pre = document.createElement('pre')
-        if (file.kind === 'office') {
-          body.append(file.ext === 'xlsx' ? 'Первый лист · текст' : 'Текст документа')
-          pre.textContent = officeText(file)
-          if (!pre.textContent) return notice(body, tab.name, 'Нет текста для просмотра', file.size)
-        } else pre.textContent = file.text
-        body.append(pre)
+        const content = file.kind === 'office' ? officeContent(file) : file.text
+        if (content instanceof HTMLElement) body.append('Первый лист', content)
+        else {
+          if (!content) return notice(body, tab.name, 'Нет текста для просмотра', file.size)
+          if (file.kind === 'office') body.append('Текст документа')
+          const pre = document.createElement('pre')
+          pre.textContent = content
+          body.append(pre)
+        }
       } else notice(body, tab.name, file.message || 'Предпросмотр недоступен', file.size)
       if (file.truncated) body.append('Показано начало файла')
     } catch {
@@ -204,7 +206,31 @@ const fileView = (() => {
     body.append(filter, rows)
     filter.oninput()
   }
-  function officeText(file) {
+  function sheetGrid(rows) {
+    const wrap = document.createElement('div')
+    wrap.className = 'table-scroll sheet-grid'
+    wrap.tabIndex = 0
+    const table = document.createElement('table')
+    wrap.append(table)
+    const header = table.createTHead().insertRow()
+    const width = Math.max(...rows.map(row => row.values.length))
+    for (let i = 0; i <= width; i++) {
+      const th = document.createElement('th')
+      if (i) th.textContent = (i > 26 ? String.fromCharCode(64 + Math.floor((i - 1) / 26)) : '') +
+        String.fromCharCode(65 + (i - 1) % 26)
+      header.append(th)
+    }
+    const body = table.createTBody()
+    for (const { number, values } of rows) {
+      const tr = body.insertRow()
+      const th = document.createElement('th')
+      th.textContent = number
+      tr.append(th)
+      for (let i = 0; i < width; i++) tr.insertCell().textContent = values[i] || ''
+    }
+    return wrap
+  }
+  function officeContent(file) {
     const nodes = (root, tag) => Array.from(root.getElementsByTagNameNS('*', tag))
     const content = node => nodes(node, 't').map(t => t.textContent).join('')
     const strings = []
@@ -217,16 +243,29 @@ const fileView = (() => {
       if (name.endsWith('sharedStrings.xml')) {
         for (const cell of nodes(doc, 'si')) strings.push(content(cell))
       } else if (file.ext === 'xlsx') {
+        const rows = []
+        let length = 0
         for (const r of nodes(doc, 'row')) {
+          if (rows.length >= 500 || length >= limit) {
+            file.truncated = true
+            break
+          }
+          const values = []
           for (const cell of nodes(r, 'c')) {
+            const ref = cell.getAttribute('r')?.match(/^[A-Z]{1,3}(?=\d)/)?.[0]
+            const col = ref ? [...ref].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1 : values.length
+            if (col >= 52 || length >= limit) {
+              file.truncated = true
+              break
+            }
             const value = nodes(cell, 'v')[0]?.textContent
             const field = cell.getAttribute('t') === 's' ? strings[Number(value)] : value ?? content(cell)
-            text += (field || '') + '\t'
-            if (text.length >= limit) break
+            values[col] = field || ''
+            length += values[col].length
           }
-          text += '\n'
-          if (text.length >= limit) break
+          rows.push({ number: r.getAttribute('r') || rows.length + 1, values })
         }
+        return rows.length ? sheetGrid(rows) : ''
       } else {
         const lines = nodes(doc, 'p').map(content).filter(Boolean)
         if (file.ext === 'pptx' && lines.length) text += '\nСлайд ' + name.match(/\d+/)[0] + '\n'

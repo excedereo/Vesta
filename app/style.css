@@ -1250,6 +1250,40 @@ dialog[open] h2::before {
   .reply li::marker {
     color: #aaa;
   }
+  .table-scroll {
+    max-width: 100%;
+    overflow: auto;
+    margin: 14px 0;
+    border: 1px solid #343434;
+    border-radius: 10px;
+    scrollbar-width: thin;
+    scrollbar-color: #494949 transparent;
+  }
+  .table-scroll table {
+    width: 100%;
+    border-spacing: 0;
+    font: inherit;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.55;
+    text-align: left;
+  }
+  .table-scroll :is(th,td) {
+    padding: 9px 13px;
+    min-width: 7ch;
+    max-width: 42ch;
+    vertical-align: top;
+    overflow-wrap: break-word;
+  }
+  .table-scroll th {
+    background: #242424;
+    color: #f5f5f5;
+    font-weight: 600;
+    text-align: left;
+  }
+  .table-scroll td { border-top: 1px solid #303030 }
+  .table-scroll tr:hover td { background: #ffffff06 }
+  .table-scroll .cell-right { text-align: right }
+  .table-scroll .cell-center { text-align: center }
   code {
     font:
       0.92em Consolas,

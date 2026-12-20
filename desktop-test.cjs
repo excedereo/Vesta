@@ -300,11 +300,29 @@ wire_api="responses"
     const word = path.join(folder, 'Текст.docx')
     const sheet = path.join(folder, 'Расчёт.xlsx')
     xmlArchive(word, 'word/document.xml', '<w:document xmlns:w="urn:test"><w:p><w:t>Отчёт</w:t></w:p></w:document>')
-    xmlArchive(sheet, 'xl/worksheets/sheet1.xml', '<worksheet><row><c><v>42</v></c></row></worksheet>')
+    xmlArchive(sheet, 'xl/worksheets/sheet1.xml', '<worksheet><row r="3"><c r="A3"><v>42</v></c><c r="C3"><v>7</v></c></row></worksheet>')
     await show(word)
     await until("$('.file-body pre')?.textContent === 'Отчёт'")
     await show(sheet)
-    await until("$('.file-body pre')?.textContent === '42'")
+    await until("!!$('.sheet-grid td')")
+    assert.deepEqual(await run("[...document.querySelectorAll('.sheet-grid tr')].map(r=>[...r.cells].map(c=>c.textContent))"),
+      [['', 'A', 'B', 'C'], ['3', '42', '', '7']])
+    const example = [
+      'Сравнение', '| Модель | Статус | Баллы |', '| :--- | :---: | ---: |',
+      '| **Astra** | [Готово](https://example.com) | 52 |',
+      '| Sol | A\\|B | \x60x|y\x60 |', 'Итог', '', '\x60\x60\x60\nA|B\n---|---\n\x60\x60\x60',
+    ].join('\r\n')
+    await run("$('#content').innerHTML = itemHTML({text:" + JSON.stringify(example) + "}, 1)")
+    assert.equal(await run("document.querySelectorAll('#content table').length"), 1)
+    assert.equal(await run("$('#content td b').textContent"), 'Astra')
+    assert.equal(await run("getComputedStyle($('#content td:has(a)')).textAlign"), 'center')
+    assert.equal(await run("getComputedStyle($('#content td:has(code)')).textAlign"), 'right')
+    assert.equal(await run("$('#content tbody tr:last-child').textContent"), 'SolA|Bx|y')
+    const wide = ['Название', '---', 'Пример'].map(s => Array(20).fill(s).join('|')).join('\n')
+    await run("$('#content').innerHTML = itemHTML({text:" + JSON.stringify(wide) + "}, 1)")
+    assert.ok(await run("$('#content .table-scroll').scrollWidth > $('#content .table-scroll').clientWidth"))
+    assert.ok(await run("$('#feed').scrollWidth <= $('#feed').clientWidth"))
+    console.log('PASS Markdown alignment, inline formatting, escaped pipes, wide tables and sparse Excel cells')
     await run("$('.file-panel .expand').parentElement.click()")
     assert.ok(await run("drawer.classList.contains('expanded')"))
     await run("document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}))")
