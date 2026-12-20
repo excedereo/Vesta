@@ -4,11 +4,12 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; img-src 'self' data: vesta-image:; connect-src 'none'; object-src 'none'; base-uri 'none'"
+      content="default-src 'self'; img-src 'self' data: blob: vesta-image:; connect-src 'none'; object-src 'none'; base-uri 'none'"
     />
     <title>Vesta</title>
     <link rel="preload" href="fonts/Onest.ttf" as="font" type="font/ttf" crossorigin />
     <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="file-view.css" />
   </head>
   <body>
     <div id="titlebar">
@@ -210,6 +211,7 @@
       </div>
     </dialog>
     <div id="error" hidden></div>
+    <script src="file-view.js"></script>
     <script src="startup.js"></script>
   </body>
 </html>

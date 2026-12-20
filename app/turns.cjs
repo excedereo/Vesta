@@ -53,6 +53,7 @@ class Turns {
   }
 
   end(job) {
+    job.stopDesktop?.()
     if (this.#running.get(job.threadId) === job) this.#running.delete(job.threadId)
   }
 

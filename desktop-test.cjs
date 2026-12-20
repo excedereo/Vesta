@@ -16,11 +16,16 @@ const gates = new Map()
 let expectCompaction = false
 let resumedRequest
 const requests = []
+const desktopTools = []
+let attachmentRequest
 const provider = http.createServer(async (req, res) => {
   if (!req.url.endsWith('/responses')) return res.writeHead(404).end()
   const buffers = []
   for await (const chunk of req) buffers.push(chunk)
   const data = Buffer.concat(buffers).toString()
+  if (process.env.VESTA_TEST_FILES) attachmentRequest = data
+  if (process.env.VESTA_TEST_COMPUTER)
+    desktopTools.push(JSON.stringify(JSON.parse(data).tools).includes('mcp__vesta_windows'))
   if (data.includes('VERIFY_SELECTION')) resumedRequest = JSON.parse(data)
   const name = data.includes('VERIFY_SELECTION')
     ? 'resume'
@@ -127,7 +132,7 @@ require('./app/ratings.cjs').refresh = async () => {}
 require('./app/cli.cjs').findCli = async () => ({ bin: 'codex', version: 'test' })
 let win
 app.on('browser-window-created', (_, w) => {
-  win = w
+  if (!w.getParentWindow()) win = w
   w.show = () => {}
   w.webContents.setBackgroundThrottling(false)
   w.webContents.on('console-message', (e) => {
@@ -192,13 +197,282 @@ wire_api="responses"
   await until(
     "typeof openChat==='function' && !document.querySelector('main').hidden && !loading && models.length>0",
   )
+  const quotaStates = await run(`(() => {
+    const row = document.createElement('div')
+    row.className = 'account-row'
+    row.innerHTML = '<span class="quota-status"></span><span class="quota">' + ringFace + '</span>'
+    const badge = row.querySelector('.quota')
+    const state = (primary, secondary, now = 0) => {
+      paintRing(badge, windows(now, {primary, secondary}))
+      return [row.querySelector('.quota-status').textContent, badge.querySelector('span').textContent,
+        ...[...badge.querySelectorAll('.remaining')].map(arc => arc.classList.contains('exhausted'))]
+    }
+    const short = {usedPercent:100,windowDurationMins:300,resetsAt:7200}
+    const week = {usedPercent:100,windowDurationMins:10080,resetsAt:172800}
+    return [state(short, {...week,usedPercent:35}), state({...short,usedPercent:99},week),
+      state(short,week), state({...short, resetsAt:1,usedPercent:99}), state(),
+      state(short, undefined, 7200000)]
+  })()`)
+  assert.deepEqual(quotaStates, [
+    ['5 ч · 0%', '2:00', true, false], ['7 д · 0%', '2д', false, true],
+    ['5 ч / 7 д · 0%', '2:00', true, true], ['', '1м', false, false],
+    ['', '—', false, false], ['', '…', false, false],
+  ])
+  if (process.env.VESTA_TEST_PREVIEW) {
+    win.setContentSize(1450, 880)
+    const folder = path.join(root, 'Материалы')
+    fs.mkdirSync(folder)
+    const pdf = path.join(folder, 'Пример (1).pdf')
+    const slides = path.join(folder, 'Презентация.pptx')
+    const zip = path.join(folder, 'Исходники.zip')
+    const png = path.join(folder, 'Vesta.png')
+    const txt = path.join(folder, 'Заметки.txt')
+    const cmd = path.join(folder, 'Запуск.cmd')
+    fs.copyFileSync(path.join(__dirname, 'app/build-resources/icon.png'), png)
+    fs.writeFileSync(txt, '<b>Привет</b>')
+    fs.writeFileSync(cmd, 'echo preview')
+    fs.writeFileSync(pdf, await win.webContents.printToPDF({}))
+    function xmlArchive(file, entry, xml) {
+      const name = Buffer.from(entry)
+      const content = Buffer.from(xml)
+      const local = Buffer.alloc(30)
+      local.writeUInt32LE(0x04034b50)
+      local.writeUInt16LE(20, 4)
+      local.writeUInt32LE(require('node:zlib').crc32(content), 14)
+      local.writeUInt32LE(content.length, 18)
+      local.writeUInt32LE(content.length, 22)
+      local.writeUInt16LE(name.length, 26)
+      const central = Buffer.alloc(46)
+      central.writeUInt32LE(0x02014b50)
+      local.copy(central, 6, 4)
+      const end = Buffer.alloc(22)
+      end.writeUInt32LE(0x06054b50)
+      end.writeUInt16LE(1, 8)
+      end.writeUInt16LE(1, 10)
+      end.writeUInt32LE(central.length + name.length, 12)
+      end.writeUInt32LE(local.length + name.length + content.length, 16)
+      fs.writeFileSync(file, Buffer.concat([local, name, content, central, name, end]))
+    }
+    xmlArchive(slides, 'ppt/slides/slide1.xml', '<slide><p><t>Первый слайд</t></p></slide>')
+    fs.copyFileSync(slides, zip)
+    const reply = [
+      'Готово. Логотип можно посмотреть [здесь](' + png + '), а все файлы лежат в [папке](' + folder + ').',
+      '[Презентация проекта Vesta](' + slides + ')',
+      '[Логотип Vesta](' + png + ')',
+      '[Исходники](' + zip + ')',
+      '[Пример документа](' + pdf + ')',
+      '[Заметки](' + txt + ')',
+    ].join('\n\n')
+    await run("$('#content').innerHTML = userMessageHTML('Покажи материалы по проекту') + itemHTML({text:" + JSON.stringify(reply) + "}, 1)")
+    assert.equal(await run("document.querySelectorAll('.file-card').length"), 5)
+    const click = i => run("document.querySelectorAll('.file-card')[" + i + "].click()")
+    const show = file => run('fileView.open(' + JSON.stringify(file) + ')')
+    await click(0)
+    await until("$('.file-body pre')?.textContent === 'Слайд 1\\nПервый слайд'")
+    await click(2)
+    await until("$('.file-entry')?.innerText.includes('slide1.xml')")
+    await run("$('.chat-link').click()")
+    await until("$('.file-image img')?.naturalWidth > 0")
+    await click(1)
+    await until("$('.file-image img')?.naturalWidth > 0")
+    assert.equal(await run("document.querySelectorAll('.file-tab').length"), 3)
+    if (process.env.VESTA_CAPTURE_FILES) {
+      win.showInactive()
+      await wait(600)
+      fs.writeFileSync(path.join(__dirname, 'work/Vesta-file-view.png'), (await win.webContents.capturePage()).toPNG())
+    }
+    await click(3)
+    await until("!!$('.file-body canvas') || !!$('.file-notice')")
+    assert.ok(await run("!!$('.file-body canvas')"), await run("$('.file-body').innerText"))
+    await click(4)
+    await until("$('.file-body pre')?.textContent === '<b>Привет</b>'")
+    await show(cmd)
+    await until("$('.file-body pre')?.textContent === 'echo preview'")
+    assert.equal(await run("!!$('.file-toolbar .external')"), false)
+    await show(folder)
+    await until("document.querySelectorAll('.file-entry').length === 6")
+    await run("$('.file-body input').value = 'zip'; $('.file-body input').oninput()")
+    assert.equal(await run("document.querySelectorAll('.file-entry').length"), 1)
+    await show(path.join(folder, 'missing.png'))
+    await until("$('.file-notice')?.innerText.includes('не найден')")
+    await run("$('.file-tab.selected .close').parentElement.click()")
+    await until("!!$('.file-entry')")
+    const word = path.join(folder, 'Текст.docx')
+    const sheet = path.join(folder, 'Расчёт.xlsx')
+    xmlArchive(word, 'word/document.xml', '<w:document xmlns:w="urn:test"><w:p><w:t>Отчёт</w:t></w:p></w:document>')
+    xmlArchive(sheet, 'xl/worksheets/sheet1.xml', '<worksheet><row><c><v>42</v></c></row></worksheet>')
+    await show(word)
+    await until("$('.file-body pre')?.textContent === 'Отчёт'")
+    await show(sheet)
+    await until("$('.file-body pre')?.textContent === '42'")
+    await run("$('.file-panel .expand').parentElement.click()")
+    assert.ok(await run("drawer.classList.contains('expanded')"))
+    await run("document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}))")
+    assert.ok(await run('drawer.hidden && !fileView.current()'))
+    console.log('PASS file cards, tabs, image, PDF, Office, ZIP, text, directory, missing and executable files')
+    return
+  }
+  if (process.env.VESTA_TEST_FILES) {
+    const pdf = path.join(root, 'Мой отчёт (1).pdf')
+    const archive = path.join(root, 'архив.zip')
+    const png = path.join(__dirname, 'app/build-resources/icon.png')
+    fs.writeFileSync(pdf, '%PDF-1.7\nTEST_BINARY_PAYLOAD\0')
+    fs.writeFileSync(archive, Buffer.alloc(512 * 1024))
+    await run("act('mode:read')")
+    const sheet = path.join(root, 'Таблица.xlsx')
+    fs.writeFileSync(sheet, 'PK\0')
+    const pickerReady = Promise.withResolvers()
+    app.once('browser-window-created', (_,child) => {
+      child.webContents.once('did-finish-load', () => pickerReady.resolve(child))
+    })
+    const selecting = run("act('attach')")
+    const picker = await pickerReady.promise
+    await picker.webContents.executeJavaScript(`browse(${JSON.stringify(root)})`)
+    await picker.webContents.executeJavaScript(`
+      document.querySelectorAll('#list button').forEach(button => {
+        if (['Таблица.xlsx','архив.zip'].includes(button.textContent)) button.click()
+      })
+      document.getElementById('accept').click()
+    `)
+    await selecting
+    assert.deepEqual(await run('files.map(f=>f.path).sort()'), [archive, sheet].sort())
+    await run("act('remove:1')")
+    await run("act('remove:0')")
+    assert(fs.existsSync(archive) && fs.existsSync(sheet))
+    const debug = win.webContents.debugger
+    debug.attach()
+    try {
+      await run(`document.body.insertAdjacentHTML('beforeend','<input id="fixture" type="file" multiple>')`)
+      const { root: doc } = await debug.sendCommand('DOM.getDocument')
+      const { nodeId } = await debug.sendCommand('DOM.querySelector', { nodeId: doc.nodeId, selector: '#fixture' })
+      await debug.sendCommand('DOM.setFileInputFiles', { nodeId, files: [pdf, archive, png] })
+      await run(`(() => {
+        const dataTransfer = new DataTransfer()
+        for (const f of document.getElementById('fixture').files) dataTransfer.items.add(f)
+        text.dispatchEvent(new DragEvent('drop', { bubbles:true, dataTransfer }))
+      })()`)
+      await until('!attaching')
+      assert.deepEqual(await run('files.map(f=>f.path)'),[pdf, archive, png])
+    } finally { debug.detach() }
+    await run(`(() => {
+      const clipboardData = new DataTransfer()
+      clipboardData.items.add(new File(['hello'], 'notes.txt'))
+      text.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,clipboardData}))
+    })()`)
+    await until('!attaching')
+    const copy = await run('files[3]?.path')
+    assert.equal(fs.readFileSync(copy,'utf8'),'hello')
+    await run("act('remove:3')")
+    assert.equal(fs.existsSync(copy),false)
+    const key = await send('alpha')
+    assert(attachmentRequest.includes(pdf.replaceAll('\\','/')))
+    assert(attachmentRequest.includes(archive.replaceAll('\\','/')))
+    assert(!attachmentRequest.includes('TEST_BINARY_PAYLOAD'))
+    assert(attachmentRequest.includes('input_image'))
+    gates.get('alpha').resolve()
+    await until("!loading && !running && items.some(i=>i.user)")
+    const sent = await run('items.find(i=>i.user)')
+    assert.equal(sent.text, 'TEST_alpha')
+    assert.equal(sent.images.length, 3)
+    assert.equal(await run("document.querySelectorAll('.file-chip').length"),2)
+    assert.equal(await run("document.querySelectorAll('.message-files img').length"),1)
+    const revealed = Promise.withResolvers()
+    shell.showItemInFolder = file => revealed.resolve(file)
+    await run("document.querySelector('.file-chip').click()")
+    await until("!!drawer.querySelector('.file-toolbar .folder')")
+    await run("drawer.querySelector('.file-toolbar .folder').parentElement.click()")
+    assert.equal(await revealed.promise,pdf)
+    assert.equal(await run('id'),key)
+    console.log('PASS picker, drop, clipboard, mixed attachments, request and history')
+    return
+  }
+  if (process.env.VESTA_TEST_HISTORY) {
+    win.showInactive()
+    const stats = await run(`(async () => {
+      const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+      items = Array.from({length: 800}, (_, i) => ({
+        text: 'Сообщение ' + i + ' — ' + 'Длинная история чата. '.repeat(24),
+        user: i % 2 === 0, time: 1700000000 + i,
+        steps: i === 1 ? [{kind:'fileChange',changes:[{path:'app/test.js',diff:'+abc'}]}] : []
+      }))
+      const start = performance.now()
+      display(false)
+      const render = Math.round(performance.now()-start)
+      await frame()
+      await frame()
+      const nodes = $('#content').querySelectorAll('*').length
+      text.focus()
+      const delays = []
+      let prev = await frame()
+      for (let i=0; i<90; i++) {
+        document.execCommand('insertText',false,'а')
+        const now = await frame()
+        delays.push(now-prev)
+        prev = now
+      }
+      delays.sort((a,b)=>a-b)
+      return { render, nodes, chars:text.value.length, p95:delays[85], max:delays.at(-1) }
+    })()`)
+    console.log(stats)
+    assert.equal(stats.chars,90)
+    assert(stats.nodes < 400)
+    assert.equal(await run('changes.length'),1)
+    const oldY = await run(`chatFeed.scrollTop=0; window.anchorRow=document.querySelector('.history-page .mine');anchorRow.getBoundingClientRect().top`)
+    await until('renderedCount > 12')
+    const newY = await run('anchorRow.getBoundingClientRect().top')
+    assert(Math.abs(oldY-newY)<2, 'Scroll anchor shifted: '+oldY+' to '+newY)
+    await run(`(async () => {
+      for (let i=0; i<100 && renderedCount<items.length; i++) {
+        chatFeed.scrollTop=0
+        await new Promise(resolve=>requestAnimationFrame(resolve))
+      }
+    })()`)
+    assert.equal(await run('renderedCount'),800)
+    assert.equal(await run("document.querySelector('.reply').textContent.startsWith('Сообщение 1 —')"),true)
+    assert.equal(await run("document.querySelectorAll('.changes').length"),1)
+    await run('bottom()')
+    await until('renderedCount<=24')
+    assert.equal(await run('chatFeed.scrollHeight - chatFeed.scrollTop - chatFeed.clientHeight < 4'), true)
+    assert.equal(await run('text.value.length'),90)
+    console.log('PASS history paging, scroll anchor, changes and draft')
+    return
+  }
+  if (process.env.VESTA_TEST_COMPUTER) {
+    gates.set('alpha', Promise.withResolvers())
+    for (const mode of ['full', 'full', 'read', 'full', 'off']) {
+      if (mode === 'off') await run("document.querySelector('#computer').click()")
+      else await run("act('mode:" + mode + "')")
+      await run("text.value='TEST_alpha FOLLOW_UP';send()")
+      await until('!loading && !running')
+      assert.equal(await run('notice.open'), false)
+    }
+    assert.deepEqual(desktopTools, [true, true, false, true, false])
+    console.log('PASS automatic Computer Use, mode isolation and opt-out')
+    return
+  }
+  await run("act('mode:full')")
+  const fill = "getComputedStyle(document.querySelector('#computer .monitor')).fill"
+  await until(fill + " === getComputedStyle(document.querySelector('#computer')).color")
+  await run("document.querySelector('#computer').click()")
+  await until(fill + " === 'rgba(0, 0, 0, 0)'")
+  await run("document.querySelector('#computer').click()")
   await run("act('mode:read')")
+  const heights = await run(`['', 'a', 'a\\nb\\nc', 'a\\n'.repeat(30), '/', ''].map(value => {
+    text.value = value
+    text.dispatchEvent(new Event('input'))
+    return [text.offsetHeight, commands.hidden]
+  })`)
+  assert.equal(heights[0][0], heights[1][0])
+  assert(heights[2][0] > heights[1][0])
+  assert.equal(heights[3][0], 160)
+  assert.equal(heights[4][1], false)
+  assert.deepEqual(heights[5], heights[0])
   await run("act('model:gpt-5.1')")
   await run("changeEffort('high')")
   const a = await send('alpha')
   const png = fs.readFileSync(path.join(__dirname, 'app/build-resources/icon.png')).toString('base64')
   await run(
-    "addPhotos([new File([Uint8Array.fromBase64('" + png + "')], 'preview.png', {type:'image/png'})])",
+    "addFiles([new File([Uint8Array.fromBase64('" + png + "')], 'preview.png', {type:'image/png'})])",
   )
   await run("text.value='draft A';act('new')")
   assert.equal(await run('files.length'), 0)
@@ -254,7 +528,26 @@ wire_api="responses"
   await run("act('new')")
   await send('charlie')
   slowList = { requested: Promise.withResolvers(), resume: Promise.withResolvers() }
-  await run("act('stop')")
+  await run(
+    "running.receive('step',{id:'desktop',kind:'mcpToolCall',desktop:true,label:'Computer Use',done:false})",
+  )
+  assert.equal(await run("document.querySelector('#computer').classList.contains('controlling')"), true)
+  await run("running.receive('step',{id:'desktop',kind:'mcpToolCall',desktop:true,label:'Paint',done:true})")
+  assert.equal(await run("desktopTask() === running && !running.desktopTimer"), true)
+  await run("running.receive('messageEnd',{id:'end',phase:'commentary',text:'::browser-complete{}'})")
+  assert.equal(await run("!!desktopTask()"), false)
+  await run(`(() => {
+    const timer = window.setTimeout
+    try {
+      window.setTimeout = (fn, delay) => timer(fn, delay === 30000 ? 1 : delay)
+      running.receive('step',{id:'next',kind:'mcpToolCall',desktop:true,label:'Paint',done:false})
+    } finally { window.setTimeout = timer }
+  })()`)
+  await until("running.desktopSlow && running.live.querySelector('.liveTrace').textContent.includes('монитор')")
+  await run("running.receive('step',{id:'next',kind:'mcpToolCall',desktop:true,label:'Paint',done:true,needsInput:true,status:'failed'})")
+  assert.equal(await run("document.querySelector('#toast').textContent.includes('Проверь последнее действие')"), true)
+  assert.equal(await run("!running.desktopTimer && !running.desktopSlow"), true)
+  await run("document.querySelector('#computer').click()")
   await slowList.requested.promise
   assert.equal(await run("jobs.has('" + b + "')"), true)
   await run("act('go:" + b + "')")

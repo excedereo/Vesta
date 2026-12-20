@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; font-src 'self'; style-src 'unsafe-inline'; script-src 'self'">
+<title>Управление компьютером</title>
+<style>
+  @font-face { font-family: Onest; src: url(fonts/Onest.ttf); font-weight: 100 900 }
+  body { margin: 0; display: grid; place-items: center; height: 100vh; color: #eee; font: 520 13px Onest; user-select: none }
+  main, button { display: flex; align-items: center; white-space: nowrap; border-radius: 24px }
+  main {
+    width: max-content; gap: 10px; padding: 5px 5px 5px 14px; background: #1c1c1e;
+    border: 1px solid #414144; box-shadow: 0 3px 9px #0005;
+  }
+  svg { width: 19px; height: 19px }
+  button {
+    font: inherit; border: 0; cursor: pointer;
+    margin-left: 4px; padding: 0 9px; gap: 7px; height: 30px; background: #303033;
+    text-decoration: none; color: #f5f5f5; font-size: 12px; transition: background .16s;
+  }
+  button::before { content: ''; width: 8px; height: 8px; border-radius: 2px; background: #ff887f }
+  button:hover { background: #513332 }
+  button:active { background: #693836 }
+  kbd { color: #c5c5c8; font: 500 11px Onest; border: 1px solid #ffffff30; border-radius: 5px; padding: 1px 4px }
+  kbd:empty { display: none }
+  @media (prefers-reduced-motion: no-preference) {
+    main { animation: enter .2s ease-out }
+    svg { animation: pulse 1.8s ease-in-out infinite alternate }
+    @keyframes enter { from { opacity: 0; transform: translateY(-5px) } }
+    @keyframes pulse { to { filter: drop-shadow(0 0 4px #65daca88) } }
+  }
+</style>
+<main>
+  <svg viewBox="0 0 34 32" aria-hidden="true">
+    <linearGradient id="jade" x2=".6" y2="1">
+      <stop stop-color="#1fa49b"/><stop offset=".65" stop-color="#97f6df"/><stop offset="1" stop-color="#44caba"/>
+    </linearGradient>
+    <path fill="url(#jade)" d="M1 3h7l9 18L26 3h7L17 32Z M12 3h10l-5 10Z"/>
+  </svg>
+  Vesta управляет компьютером
+  <button>Остановить <kbd></kbd></button>
+</main>
+</html>

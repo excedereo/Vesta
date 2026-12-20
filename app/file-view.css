@@ -1,0 +1,183 @@
+#content .file-card {
+  width: 100%;
+  margin: 10px 0;
+  padding: 11px;
+  gap: 10px;
+  border: 1px solid #353535;
+  background: #232323;
+  border-radius: 12px;
+  text-align: left;
+  line-height: 19px;
+  transition: background .16s, border-color .16s;
+}
+#content .file-card:hover {
+  background: #282828;
+  border-color: #444;
+}
+.file-tile {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 9px;
+  background: #151515;
+  color: #7fb9ff;
+}
+.file-tile.slides { color: #ff9046 }
+.file-tile.grid { color: #71d7a4 }
+.file-tile.archive { color: #e3b85d }
+.file-tile.photo { color: #bd9ffa }
+.file-tile.code { color: #65daca }
+.file-tile.pdf { color: #ff766a }
+.file-description {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+}
+.file-description b { font-size: 13.5px; font-weight: 600 }
+.file-description small { font-size: 12.5px; font-weight: 400 }
+.file-cta {
+  border-radius: 11px;
+  padding: 4px 10px;
+  font-size: 12px;
+  border: 1px solid #3c3c3c;
+}
+.file-card:hover .file-cta { background: #353535 }
+#drawer.file-panel { min-height: 0; font-size: 13px }
+#drawer.file-panel.expanded { width: 100% }
+#center:has(.file-panel.expanded) #chat, .file-panel.expanded .splitter { display: none }
+#drawer.file-panel header, .file-toolbar {
+  display: flex;
+  align-items: center;
+  padding: 7px 9px;
+  gap: 4px;
+  flex: none;
+  border-bottom: 1px solid #303030;
+  background: #1a1a1a;
+}
+#drawer.file-panel button {
+  padding: 7px;
+  font-size: 12.5px;
+  gap: 6px;
+  flex: none;
+}
+#drawer.file-panel svg { width: 15px; height: 15px }
+.file-tabs, .file-tab, .pdf-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.file-tabs {
+  flex: 1;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.file-tab {
+  color: #a4a4a4;
+  border-radius: 8px;
+  max-width: min(230px, 85%);
+  flex: none;
+}
+.file-tab.selected { color: #f5f5f5; background: #2b2b2b }
+#drawer .file-tab button:first-child { flex: 1; text-align: left }
+#drawer .file-tab button + button { color: #aaa; padding: 5px; margin-right: 3px }
+#drawer .file-tab .close { width: 13px; height: 13px }
+.file-toolbar { background: #181818 }
+.file-path {
+  color: #aaa;
+  background: #262626;
+  padding: 7px 12px;
+  border-radius: 16px;
+  font-size: 12px;
+  direction: rtl;
+  text-align: left;
+  margin-right: auto;
+}
+.file-path b { color: #eee; font-weight: 550 }
+#drawer .file-toolbar button:has(.external) { background: #303030; padding-inline: 11px; border-radius: 16px }
+#drawer .file-toolbar button:has(.external):hover { background: #404040 }
+.file-body {
+  padding: 12px;
+  min-height: 0;
+  overflow: auto;
+  flex: 1;
+  color: #aaa;
+  user-select: text;
+}
+#drawer .file-body pre {
+  font: 13px/1.65 Consolas, monospace;
+  color: #ddd;
+  margin: 0;
+  background: none;
+  padding: 6px 4px;
+  tab-size: 4;
+}
+#drawer .file-body button.file-image {
+  cursor: zoom-in;
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  background: transparent;
+}
+.file-image img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  margin: auto;
+  border-radius: 6px;
+}
+.file-body canvas {
+  display: block;
+  width: min(100%, 980px);
+  margin: 10px auto;
+}
+.pdf-controls {
+  position: sticky;
+  top: 0;
+  width: fit-content;
+  margin: auto;
+  padding: 2px 6px;
+  background: #282828;
+  border-radius: 20px;
+}
+.file-notice {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  text-align: center;
+  height: 100%;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.file-notice b { color: #eee; font-size: 15px }
+.file-notice .file-tile { background: #252525; margin-bottom: 6px }
+.file-body input {
+  width: 100%;
+  background: #242424;
+  color: #eee;
+  font: inherit;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid #383838;
+  margin-bottom: 8px;
+}
+.file-entry {
+  color: #ddd;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 7px;
+  gap: 6px;
+}
+.file-entry small { margin-left: auto; font-size: 12px; white-space: nowrap }
+.file-entry .folder { color: #e3b85d }
+@media (max-width: 1060px) {
+  #drawer.file-panel .expand { display: none }
+  #drawer.file-panel button:has(.expand) { display: none }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .file-body > :is(.file-image, pre, canvas, .file-notice) { animation: file-in .16s ease-out }
+  @keyframes file-in { from { opacity: 0; transform: translateY(3px) } }
+}

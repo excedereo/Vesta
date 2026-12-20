@@ -3,13 +3,14 @@
   "productName": "Vesta",
   "description": "Клиент для Codex CLI",
   "author": "excedereo",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
     "test": "node --test ../cli-test.cjs ../context-test.cjs ../preview-test.cjs ../ratings-test.cjs ../turns-test.cjs ../updates-test.cjs",
     "test:cli": "node ../test.cjs",
     "test:desktop": "electron ../desktop-test.cjs",
+    "test:windows": "electron ../windows-test.cjs",
     "test:release": "electron ../release-test.cjs",
     "dist:win": "electron-builder --win nsis --x64 --publish never",
     "setup": "install-electron"
@@ -27,18 +28,48 @@
   "private": true,
   "build": {
     "appId": "excedereo.Vesta",
-    "directories": { "output": "../dist", "buildResources": "build-resources" },
-    "files": ["*.cjs", "*.js", "*.css", "*.html", "icons.png", "ratings.json", "fonts/**"],
-    "win": { "target": "nsis", "icon": "build-resources/icon.png" },
+    "directories": {
+      "output": "../dist",
+      "buildResources": "build-resources"
+    },
+    "files": [
+      "*.cjs",
+      "*.js",
+      "*.css",
+      "*.html",
+      "*.ps1",
+      "icons.png",
+      "ratings.json",
+      "!node_modules/@napi-rs/**",
+      "!node_modules/pdfjs-dist/{legacy,web,types,cmaps,wasm,iccs,standard_fonts,image_decoders}/**",
+      "!node_modules/pdfjs-dist/build/*.{map,min.mjs}",
+      "fonts/**"
+    ],
+    "asarUnpack": [
+      "windows.ps1"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build-resources/icon.png"
+    },
     "nsis": {
       "artifactName": "Vesta-Setup-${version}.${ext}",
       "oneClick": true,
       "perMachine": false,
       "deleteAppDataOnUninstall": false
     },
-    "publish": [{ "provider": "github", "owner": "excedereo", "repo": "Vesta", "releaseType": "release" }]
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "excedereo",
+        "repo": "Vesta",
+        "releaseType": "release"
+      }
+    ]
   },
   "dependencies": {
-    "electron-updater": "6.8.11"
+    "electron-updater": "6.8.11",
+    "pdfjs-dist": "6.5.438",
+    "yauzl": "3.4.0"
   }
 }

@@ -53,7 +53,9 @@ module.exports = async function pick(parent, options) {
       .filter(
         (f) =>
           f.isDirectory() ||
-          (!folder && f.isFile() && allowed.includes(path.extname(f.name).slice(1).toLowerCase())),
+          (!folder &&
+            f.isFile() &&
+            (!allowed.length || allowed.includes(path.extname(f.name).slice(1).toLowerCase()))),
       )
       .map((f) => ({ name: f.name, folder: f.isDirectory() }))
       .sort(

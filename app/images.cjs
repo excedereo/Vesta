@@ -104,17 +104,19 @@ function prepareImages(items, attachments, append = false, owner, running) {
           item.text = item.text.slice(header[0].length).trim()
           for (const [, name, file] of names) {
             if (
-              !files.some((f) => path.basename(f) === name) &&
+              !files.some((f) => path.normalize(f) === path.normalize(file.trim()) ||
+                (types.has(path.extname(name).toLowerCase()) && path.basename(f) === name)) &&
               !files.some((f) => f.startsWith('data:') && types.has(path.extname(name).toLowerCase()))
             )
               files.push(file.trim())
           }
         }
       }
-      item.images = files.map((file) => ({
-        name: file.startsWith('data:') ? 'Изображение' : path.basename(file),
-        src: register(file, undefined, owner),
-      }))
+      item.images = files.map((file) => {
+        const src = register(file, undefined, owner)
+        const name = file.startsWith('data:') ? 'Изображение' : path.basename(file)
+        return /^[a-z]:[\\/]/i.test(file) ? { name, path: file, ...(src && { src }) } : { name, src }
+      })
     } else {
       item.pictures = markdownPictures(item.text, owner)
       if (item.steps)
@@ -130,6 +132,7 @@ module.exports = {
   register,
   serve,
   userMessage,
+  markdownPictures,
   prepareImages,
   forget: (key) => previews.delete(key),
 }

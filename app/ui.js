@@ -39,7 +39,13 @@ function row(parent, text, action) {
 const esc = (s) =>
   String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 const paths = {
+  slides: 'M6 3H18M5 7H19Q22 7 22 10V18Q22 21 19 21H5Q2 21 2 18V10Q2 7 5 7Z',
+  archive: 'M3 4H21V9H3ZM5 9V20H19V9M10 13H14',
+  grid: 'M3 4H21V20H3ZM3 10H21M9 10V20M3 15H21',
+  expand: 'M4 10V4H10M14 4H20V10M20 14V20H14M10 20H4V14',
+  external: 'M13 4H20V11M20 4L10 14M9 5H4V20H19V15',
   panel: 'M5 4H19Q22 4 22 7V17Q22 20 19 20H5Q2 20 2 17V7Q2 4 5 4ZM9 4V20',
+  monitor: 'M4 4H20Q22 4 22 6V15Q22 17 20 17H4Q2 17 2 15V6Q2 4 4 4ZM12 17V21M8 21H16',
   right: 'M5 4H19Q22 4 22 7V17Q22 20 19 20H5Q2 20 2 17V7Q2 4 5 4ZM15 4V20',
   back: 'M15 5L8 12L15 19',
   chev: 'M9 5L16 12L9 19',
@@ -116,6 +122,7 @@ const pinned = new Set(getPref('pins', [])),
 let simple = getPref('simple', false),
   oldestFirst = getPref('chatOrder', 'newest') === 'oldest',
   wide = getPref('wide', false)
+let computer = getPref('computerUse', true)
 let models = [],
   model = '',
   effort = '',
@@ -578,11 +585,36 @@ function preferredEffort(m) {
   const saved = id ? '' : getPref('effort.' + m?.model, '')
   return m?.efforts.includes(saved) ? saved : m?.efforts.includes(m.effort) ? m.effort : m?.efforts[0] || ''
 }
+function desktopTask() {
+  const active = [...jobs.values()].filter((job) => job.usingDesktop && !job.done)
+  const current = running?.usingDesktop && !running.done ? running : null
+  if (current?.desktopTimer) return current
+  return active.find((job) => job.desktopTimer) || current || active[0]
+}
+function updateComputer() {
+  const button = $('#computer')
+  if (!button) return
+  const task = desktopTask()
+  const enabled = mode === 'full' && computer
+  button.classList.toggle('controlling', !!task)
+  button.setAttribute('aria-pressed', String(!!task || enabled))
+  button.disabled = task ? !task.turn || task.starting || task.stopping : !!(running || loading || inactive)
+  const title = task
+    ? (task.stopping ? 'Останавливаю… · ' : 'Остановить задачу с управлением компьютером · ') +
+      (chats.find((c) => c.id === task.key)?.title || 'Новый чат')
+    : mode !== 'full'
+      ? 'Управление компьютером доступно при полном доступе'
+      : enabled
+        ? 'Автоматическое управление компьютером разрешено · Отключить'
+        : 'Разрешить автоматическое управление компьютером'
+  button.title = title
+  button.setAttribute('aria-label', title)
+}
 function tools() {
   if (reasoning.matches(':popover-open')) reasoning.hidePopover()
   const m = models.find((x) => x.model === model)
   $('.tools').innerHTML =
-    icon('attach', 'plus', 'Прикрепить изображение или текстовый файл') +
+    icon('attach', 'plus', 'Прикрепить файлы') +
     '<button id="mode" popovertarget="access-menu" aria-expanded="false" aria-haspopup="menu" data-access="' +
     mode +
     '" title="' +
@@ -591,6 +623,9 @@ function tools() {
     I(accessIcons[mode]) +
     access[mode] +
     I('down') +
+    '</button>' +
+    '<button id="computer" data-action="computer">' +
+    I('monitor') +
     '</button>' +
     gap +
     '<button id="model" ' +
@@ -657,7 +692,8 @@ function windows(now = Date.now(), source = limits) {
           })
         : ''
       const tone = left <= 20 ? 'critical' : left <= 50 ? 'warning' : 'normal'
-      return { label, left, reset, minutes, time, date, tone, duration }
+      const exhausted = left === 0 && minutes !== 0
+      return { label, left, reset, minutes, time, date, tone, duration, exhausted }
     })
 }
 function quotaArc(d) {
@@ -689,10 +725,19 @@ function paintRing(b, list) {
   const weekly = list.find((x) => x.duration === 10080)
   const upper = list.find((x) => x !== weekly)
   const lower = weekly ?? list[1]
-  b.querySelector('span').textContent = (upper ?? lower)?.time ?? '—'
+  const empty = list.filter(w => w.exhausted)
+  const timer = upper?.exhausted ? upper : lower?.exhausted ? lower : upper ?? lower
+  b.querySelector('span').textContent = timer?.time ?? '—'
+  b.classList.toggle('exhausted', !!empty.length)
+  const status = b.closest('.account-row')?.querySelector('.quota-status')
+  if (status) {
+    const periods = empty.map(w => w.duration === 300 ? '5 ч' : w.duration === 10080 ? '7 д' : 'Лимит')
+    status.textContent = periods.length ? periods.join(' / ') + ' · 0%' : ''
+  }
   b.querySelectorAll('.remaining').forEach((arc, i) => {
     const w = i === 0 ? upper : lower
-    arc.setAttribute('stroke-dasharray', (w && w.minutes !== 0 ? w.left : 0) + ' 100')
+    arc.classList.toggle('exhausted', !!w?.exhausted)
+    arc.setAttribute('stroke-dasharray', w?.exhausted ? 'none' : (w && w.minutes !== 0 ? w.left : 0) + ' 100')
     arc.dataset.tone = w?.tone ?? 'normal'
   })
   b.title =
@@ -703,7 +748,7 @@ function paintRing(b, list) {
           ' · ' +
           (x.minutes === 0
             ? 'ожидаем обновления'
-            : x.left + '% осталось' + (x.date ? ' · сброс ' + x.date : '')),
+            : (x.exhausted ? 'исчерпан' : x.left + '% осталось') + (x.date ? ' · сброс ' + x.date : '')),
       )
       .join('\n') || 'Лимиты пока неизвестны'
   b.setAttribute('aria-label', b.title)
@@ -941,7 +986,7 @@ function inline(s) {
       '<a href="#" class="chat-link" data-url="' +
       esc(url) +
       '" title="' +
-      esc(local ? 'Показать в папке · ' + url : url) +
+      esc(local ? 'Просмотреть · ' + url : url) +
       '">' +
       (local ? I('file') : '') +
       plain(label || url) +
@@ -950,10 +995,12 @@ function inline(s) {
   }
   return result + plain(s.slice(pos))
 }
-function picture(src, name, kind) {
+function picture(src, name, kind, url = '') {
   return (
     '<button class="picture ' +
     kind +
+    '" data-url="' +
+    esc(url) +
     '" title="' +
     esc(name) +
     '"><img loading="lazy" src="' +
@@ -969,7 +1016,8 @@ function markdown(s, pictures = {}) {
       .split(/(\x60[^\x60\n]*\x60|!\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))+\))/g)
       .map((part) =>
         Object.hasOwn(pictures, part)
-          ? picture(pictures[part], part.slice(2, part.indexOf(']')) || 'Изображение', 'answer-image')
+          ? picture(pictures[part], part.slice(2, part.indexOf(']')) || 'Изображение', 'answer-image',
+              part.slice(part.indexOf('](') + 2, -1).trim().replace(/^<(.+)>$/, '$1'))
           : inline(part),
       )
       .join('')
@@ -981,6 +1029,12 @@ function markdown(s, pictures = {}) {
         .trim()
         .split(/\r?\n\s*\r?\n/)
         .map((x) => {
+          if (x.includes('](')) {
+            const lines = x.split(/\r?\n/)
+            const cards = lines.map(fileView.card)
+            if (cards.some(Boolean))
+              return lines.map((line, i) => cards[i] || '<p>' + format(line) + '</p>').join('')
+          }
           if (/^[-*] /m.test(x) && x.split('\n').every((l) => /^[-*] /.test(l)))
             return (
               '<ul>' +
@@ -1129,9 +1183,13 @@ function fileRow(c, i) {
 }
 function userMessageHTML(value, files = []) {
   const attachments = files
-    .map((f) =>
-      f.src ? picture(f.src, f.name, 'thumbnail') : '<span class="file-label">' + esc(f.name) + '</span>',
-    )
+    .map((f) => {
+      if (f.src) return picture(f.src, f.name, 'thumbnail', f.path ? encodeURI(f.path) : '')
+      if (!f.path) return '<span class="file-label">' + esc(f.name) + '</span>'
+      return '<a href="#" class="chat-link file-chip" data-url="' + esc(encodeURI(f.path)) +
+        '" title="Просмотреть · ' + esc(f.path) + '">' + I('file') +
+        '<span class="clip">' + esc(f.name) + '</span></a>'
+    })
     .join('')
   return (
     (attachments ? '<div class="message-files">' + attachments + '</div>' : '') +
@@ -1142,19 +1200,25 @@ const viewer = $('#image-viewer')
 viewer.onclick = () => viewer.close()
 viewer.onclose = () => viewer.querySelector('img').removeAttribute('src')
 $('#content').addEventListener('click', (event) => {
-  const link = event.target.closest('.chat-link')
+  const link = event.target.closest('.chat-link, .file-card')
   if (link) {
     event.preventDefault()
-    call('link', link.dataset.url).catch(error)
+    const url = link.dataset.url
+    if (/^https?:/i.test(url)) call('link', url).catch(error)
+    else fileView.open(url)
     return
   }
-  const img = event.target.closest('.picture')?.querySelector('img')
+  const button = event.target.closest('.picture')
+  const img = button?.querySelector('img')
   if (!img) return
+  fileView.open(button.dataset.url, img.src, img.alt)
+})
+function enlargeImage(img) {
   const full = viewer.querySelector('img')
   full.src = img.src
   full.alt = img.alt
   viewer.showModal()
-})
+}
 document.addEventListener(
   'error',
   (event) => {
@@ -1171,17 +1235,26 @@ document.addEventListener(
   },
   true,
 )
+const changeByTurn = new Map()
+function indexChanges(list, offset) {
+  for (const [i, item] of list.entries()) {
+    if (item.user || !item.steps?.some(s => s.changes?.length)) continue
+    const files = groupFiles(
+      item.steps.filter((s) => !['failed', 'declined'].includes(s.status)).flatMap((s) => s.changes || []),
+    )
+    if (!files.length) continue
+    const order = i + offset
+    changeByTurn.set(order, changes.length)
+    changes.push({ files, order })
+  }
+}
 function itemHTML(item, i) {
   if (item.user) return userMessageHTML(item.text, item.images)
-  const list = item.steps || [],
-    files = groupFiles(
-      list.filter((s) => !['failed', 'declined'].includes(s.status)).flatMap((s) => s.changes || []),
-    )
-  const start = changes.length
-  if (files.length) changes.push({ files, order: i })
+  const list = item.steps || []
+  const index = changeByTurn.get(i)
   const cost = tokens[item.turnId]
   const work = list.length || item.duration ? trace(list, item.duration, i) : ''
-  const card = files.length ? changeCard(files, start) : ''
+  const card = index == null ? '' : changeCard(changes[index].files, index)
   if (!item.text?.trim()) return work + card
   return (
     work +
@@ -1200,23 +1273,39 @@ function itemHTML(item, i) {
     '</div>'
   )
 }
-function display(rebuildNav = true) {
+const historyPageSize = 12
+let renderedCount = 0
+let historyFrame = 0
+function historyPage(start, end) {
+  const html = items.slice(start, end).map((item, i) => itemHTML(item, start + i - items.length)).join('')
+  return '<div class="history-page" data-count="' + (end - start) + '">' +
+    messageDate(items.slice(start, end)) + html + '</div>'
+}
+function display(rebuildNav = true, count = historyPageSize) {
+  cancelAnimationFrame(historyFrame)
+  historyFrame = 0
   changes = []
+  changeByTurn.clear()
+  indexChanges(items, -items.length)
+  renderedCount = Math.min(items.length, count)
+  const pages = []
+  for (let end = items.length; end > items.length - renderedCount; end -= historyPageSize)
+    pages.push(historyPage(Math.max(items.length - renderedCount, end - historyPageSize), end))
   $('#content').innerHTML =
-    messageDate(items) +
     (items.length
-      ? items.map((item, i) => itemHTML(item, i - items.length)).join('')
+      ? pages.reverse().join('')
       : '<div class="empty">' +
         I('logo') +
         '<h1>С чего начнём?</h1>' +
         btn('suggest:0', I('code') + 'Разобрать код') +
         btn('suggest:1', I('file') + 'Составить план') +
         '</div>')
-  drawer.hidden = true
+  if (!fileView.current()) closeDrawer()
   header()
   if (rebuildNav) nav()
   tools()
   bottom()
+  scheduleHistory()
 }
 function messageDate(list) {
   const time = list.find((i) => i.time)?.time
@@ -1241,21 +1330,14 @@ async function prependHistory(token) {
       const cost = tokens[node.dataset.cost]
       if (cost) node.textContent = 'Токены · ' + fmt(cost)
     }
-    for (let end = older.items.length; end > 0; end -= 16) {
-      await new Promise((resolve) => requestAnimationFrame(resolve))
-      if (historyToken !== token) return
-      const chunk = older.items.slice(Math.max(0, end - 16), end)
-      const length = items.length + chunk.length
-      const html = chunk.map((item, i) => itemHTML(item, i - length)).join('')
-      const anchor = content.querySelector(':scope > :not(.time)')
-      const y = anchor?.getBoundingClientRect().top
-      content.querySelector(':scope > .time')?.remove()
-      items.unshift(...chunk)
-      content.insertAdjacentHTML('afterbegin', messageDate(items) + html)
-      if (followBottom) bottom()
-      else if (anchor) chatFeed.scrollTop += anchor.getBoundingClientRect().top - y
+    if (older.items.length) {
+      // Negative turn indices stay stable as earlier messages arrive.
+      indexChanges(older.items, -items.length - older.items.length)
+      for (let end = older.items.length; end > 0; end -= 4096)
+        items.unshift(...older.items.slice(Math.max(0, end - 4096), end))
+      header()
+      scheduleHistory()
     }
-    if (older.items.length) header()
   } catch {
     if (historyToken === token) toast('Не удалось загрузить начало истории')
   } finally {
@@ -1264,11 +1346,44 @@ async function prependHistory(token) {
 }
 let followBottom = true
 const chatFeed = $('#feed')
+function scheduleHistory() {
+  if (historyFrame || items.length <= historyPageSize) return
+  historyFrame = requestAnimationFrame(() => {
+    historyFrame = 0
+    const height = chatFeed.clientHeight
+    if (!height) return
+    const content = $('#content')
+    if (chatFeed.scrollTop < height && renderedCount < items.length) {
+      const end = items.length - renderedCount
+      const start = Math.max(0, end - historyPageSize)
+      const first = content.firstElementChild
+      const anchor = first?.querySelector(':scope > :not(.time)') || first
+      const y = anchor?.getBoundingClientRect().top
+      content.insertAdjacentHTML('afterbegin', historyPage(start, end))
+      renderedCount += end - start
+      if (followBottom) bottom()
+      else if (anchor) chatFeed.scrollTop += anchor.getBoundingClientRect().top - y
+      if (chatFeed.scrollTop < height) scheduleHistory()
+    } else if (followBottom && renderedCount > historyPageSize * 2) {
+      // Drop previously visited pages only when they are well above the viewport.
+      const cutoff = chatFeed.getBoundingClientRect().top - height
+      const pages = [...content.querySelectorAll(':scope > .history-page')]
+      const stale = pages.slice(0, -2).filter(page => page.getBoundingClientRect().bottom < cutoff)
+      for (const page of stale) {
+        renderedCount -= Number(page.dataset.count)
+        page.remove()
+      }
+      if (stale.length) bottom()
+    }
+  })
+}
 chatFeed.addEventListener('scroll', () => {
   followBottom = chatFeed.scrollHeight - chatFeed.scrollTop - chatFeed.clientHeight < 4
+  scheduleHistory()
 })
 new ResizeObserver(() => {
   if (followBottom) bottom()
+  scheduleHistory()
 }).observe($('#content'))
 function bottom() {
   followBottom = true
@@ -1487,8 +1602,13 @@ function patchRows(patch) {
   flush()
   return patch.diff && html ? html : '<div class="hunk">Нет текстовых изменений</div>'
 }
+function closeDrawer() {
+  fileView.close()
+  drawer.hidden = true
+}
 function review(index, target, all = false) {
   if (!changes.length) return
+  fileView.close()
   const sorted = [...changes].sort((a, b) => a.order - b.order)
   const turn = changes[index] || sorted.at(-1)
   const files = all ? groupFiles(sorted.flatMap((t) => t.files.flatMap((f) => f.patches))) : turn.files
@@ -1532,6 +1652,10 @@ function review(index, target, all = false) {
   const scope = drawer.querySelector('select')
   scope.selectedIndex = Number(all)
   scope.onchange = () => review(index, null, scope.selectedIndex === 1)
+  wireSplitter()
+  if (target != null) drawer.querySelectorAll('.review-file')[target]?.scrollIntoView({ block: 'start' })
+}
+function wireSplitter() {
   const grip = drawer.querySelector('.splitter')
   grip.onpointerdown = (e) => grip.setPointerCapture(e.pointerId)
   grip.onpointermove = (e) => {
@@ -1539,9 +1663,9 @@ function review(index, target, all = false) {
     const box = $('#center').getBoundingClientRect()
     drawer.style.setProperty('--review-width', ((box.right - e.clientX) / box.width) * 100 + '%')
   }
-  if (target != null) drawer.querySelectorAll('.review-file')[target]?.scrollIntoView({ block: 'start' })
 }
 function inspect() {
+  fileView.close()
   drawer.classList.remove('review')
   drawer.hidden = false
   drawer.innerHTML = '<header>' + 'Сведения о чате' + gap + icon('close', 'close', 'Закрыть') + '</header>'
@@ -1563,20 +1687,29 @@ const writer = $('#writer')
 writer.onclose = () =>
   call('writerChoice', { token: writer.dataset.token, choice: writer.returnValue || 'cancel' })
 let attaching = false
-async function addPhotos(list) {
+async function addFiles(list) {
   if (loading || inactive || attaching) return toast('Дождись завершения текущей операции')
   const target = files
   attaching = true
   sync()
   try {
-    for (const file of list) {
-      if (file.size > 20 * 1024 * 1024) throw Error('Максимальный размер изображения — 20 МБ')
-      const bytes = new Uint8Array(await file.arrayBuffer())
-      const attachment = await call('imageAttachment', { name: file.name, bytes })
-      target.push(attachment)
-      if (files === target) fileList()
+    const errors = []
+    if (!list) {
+      target.push(...(await call('attach')))
+    } else {
+      for (const file of list) {
+        try {
+          target.push(await client.attachFile(file))
+        } catch (e) {
+          errors.push(file.name + ' · ' + e.message)
+        }
+      }
     }
-    if (files === target) text.focus()
+    if (files === target) {
+      fileList()
+      text.focus()
+    }
+    if (errors.length) throw Error(errors.join('\n'))
   } finally {
     attaching = false
     sync()
@@ -1584,10 +1717,10 @@ async function addPhotos(list) {
 }
 document.addEventListener('paste', (event) => {
   if ($('main').hidden || document.querySelector('dialog[open]') || event.target.closest('input')) return
-  const photos = [...event.clipboardData.files].filter((file) => file.type.startsWith('image/'))
-  if (!photos.length) return
+  const entries = [...event.clipboardData.files]
+  if (!entries.length) return
   event.preventDefault()
-  addPhotos(photos).catch(error)
+  addFiles(entries).catch(error)
 })
 const chatArea = $('#chat')
 document.addEventListener('dragover', (event) => {
@@ -1602,9 +1735,8 @@ document.addEventListener('drop', (event) => {
   event.preventDefault()
   chatArea.classList.remove('dropping')
   if (!chatArea.contains(event.target) || document.querySelector('dialog[open]')) return
-  const photos = [...event.dataTransfer.files].filter((file) => file.type.startsWith('image/'))
-  if (!photos.length) return toast('Перетащи изображение в формате PNG, JPEG или WebP')
-  addPhotos(photos).catch(error)
+  const entries = [...event.dataTransfer.files]
+  if (entries.length) addFiles(entries).catch(error)
 })
 function fileList() {
   updateSend()
@@ -1612,8 +1744,8 @@ function fileList() {
     .map((f, i) =>
       btn(
         'remove:' + i,
-        (f.src ? '<img class="draft-image" src="' + esc(f.src) + '" alt="">' : I('file')) +
-          '<span class="clip">' +
+        (f.src ? '<img class="draft-image" src="' + esc(f.src) + '" alt="' + esc(f.name) + '">' : I('file')) +
+          '<span class="clip" title="' + esc(f.name) + '">' +
           esc(f.name) +
           '</span>' +
           I('x'),
@@ -1635,7 +1767,7 @@ function showLimits(b) {
         esc(w.label) +
         gap +
         '<b>' +
-        (w.minutes === 0 ? 'Обновляется' : 'Осталось ' + w.left + '%') +
+        (w.minutes === 0 ? 'Обновляется' : w.exhausted ? 'Исчерпан' : 'Осталось ' + w.left + '%') +
         '</b></div><div class="meter"><i></i></div><small>' +
         (w.minutes === 0
           ? 'Ожидаем данные от Codex'
@@ -1756,7 +1888,7 @@ async function deleteChat(key) {
   if (id === key) {
     text.value = ''
     files = []
-    drawer.hidden = true
+    closeDrawer()
     if (at && trail[at - 1] === null) {
       trail.splice(at, 1)
       at--
@@ -1915,10 +2047,10 @@ async function act(k, b) {
       text.focus()
       break
     case 'drawer':
-      drawer.hidden ? inspect() : (drawer.hidden = true)
+      drawer.hidden ? inspect() : closeDrawer()
       break
     case 'close':
-      drawer.hidden = true
+      closeDrawer()
       break
     case 'code':
       review(...v.split(':').map(Number))
@@ -1948,6 +2080,20 @@ async function act(k, b) {
       pref('fullContext', fullContext)
       usage()
       break
+    case 'computer': {
+      const task = desktopTask()
+      if (task) return stopTask(task)
+      if (running || loading || inactive) return
+      if (mode !== 'full') return toast('Для управления компьютером выбери «Полный доступ»')
+      computer = !computer
+      pref('computerUse', computer)
+      updateComputer()
+      return toast(
+        computer
+          ? 'Агент может управлять компьютером при полном доступе'
+          : 'Автоматическое управление компьютером отключено',
+      )
+    }
     case 'mode':
       if (!Object.hasOwn(access, v)) return
       mode = v
@@ -1971,28 +2117,14 @@ async function act(k, b) {
       text.focus()
       break
     case 'attach':
-      files.push(...(await call('attach')))
-      fileList()
-      break
+      return addFiles()
     case 'remove':
       const [removed] = files.splice(+v, 1)
       if (removed) await call('discardAttachment', removed.id)
       fileList()
       break
-    case 'stop': {
-      const task = running
-      if (!task?.turn || task.stopping || task.starting) return
-      task.stopping = true
-      updateSend()
-      try {
-        await call('stop', { threadId: task.key, expectedTurnId: task.turn })
-      } catch (e) {
-        task.stopping = false
-        if (running === task) updateSend()
-        if (!task.done) throw e
-      }
-      break
-    }
+    case 'stop':
+      return stopTask(running)
     case 'send':
       return send()
   }
@@ -2032,7 +2164,7 @@ document.addEventListener('keydown', (e) => {
     return
   if (e.key === 'Escape' && !manager.open) {
     hide()
-    drawer.hidden = true
+    closeDrawer()
   }
 })
 let autoCompact = getPref('autoCompact', 0)
@@ -2145,11 +2277,14 @@ async function compactNow() {
   running = null
   tools()
 }
-text.oninput = () => {
-  updateSend()
-  text.style.height = 'auto'
-  text.style.height = Math.min(text.scrollHeight, 160) + 'px'
-  commandList()
+text.oninput = (event) => {
+  if (!event) updateSend()
+  else if (running) {
+    const sendButton = $('#send')
+    const hidden = !files.length && !/\S/.test(text.value)
+    if (sendButton && sendButton.hidden !== hidden) sendButton.hidden = hidden
+  }
+  if (!commands.hidden || text.value.startsWith('/')) commandList()
 }
 text.onkeydown = (e) => {
   if (e.isComposing) return
@@ -2187,6 +2322,7 @@ text.onkeydown = (e) => {
 function describeStep(data, failed) {
   const paths = data.changes?.map((change) => short(change.path)).join(', ')
   let [glyph, label] = {
+    mcpToolCall: [data.desktop ? 'monitor' : 'code', data.label],
     commandExecution: ['terminal', data.done ? 'Команда выполнена' : 'Выполняю команду'],
     fileChange: ['new', (data.done ? 'Изменены файлы' : 'Изменяю файлы') + (paths ? ' · ' + paths : '')],
     webSearch: ['search', data.label],
@@ -2275,7 +2411,16 @@ function startTimeline(mine = null, compacting = false) {
   function updateProgress() {
     const busyTool = [...steps.values()].some((step) => !step.done)
     const status = live.querySelector('.liveTrace')
-    status.textContent = job.compacting ? 'Сжимаем контекст…' : busyTool || streamBody ? '' : 'Думаю…'
+    status.textContent = job.desktopSlow
+      ? 'Долго нет ответа. Нажми красный монитор, чтобы остановить задачу.'
+      : job.compacting ? 'Сжимаем контекст…' : busyTool || streamBody ? '' : 'Думаю…'
+  }
+  function endDesktop() {
+    clearTimeout(job.desktopTimer)
+    job.desktopSlow = false
+    job.usingDesktop = false
+    updateComputer()
+    updateProgress()
   }
   function addLive(node) {
     const visible = running === job && live.isConnected
@@ -2301,7 +2446,8 @@ function startTimeline(mine = null, compacting = false) {
     } else if (type === 'usage') {
       job.usage = { ...data, model: job.model, live: true }
       if (visible && !job.starting) showUsage(job.usage)
-    } else if (type === 'step') renderStep(data)
+    } else if (type === 'desktopEnd') endDesktop()
+    else if (type === 'step') renderStep(data)
     else if (type === 'commandOutput') {
       const step = steps.get(data.id)
       if (step && !step.done && step.output.length < 20000) {
@@ -2328,15 +2474,23 @@ function startTimeline(mine = null, compacting = false) {
       if (!deltaFrame) deltaFrame = requestAnimationFrame(flushText)
     } else if (type === 'messageEnd') {
       flushText()
+      const completed = /^::browser-complete\{.*\}$/.test(data.text?.trim())
+      if (job.usingDesktop && (data.phase === 'final_answer' || completed)) endDesktop()
+      if (completed) {
+        messageBodies.get(data.id)?.remove()
+        streamBody = null
+        return updateProgress()
+      }
       if (data.text) {
         const body = messageBody(data.id)
         body.classList.replace('liveText', 'reply')
-        body.innerHTML = markdown(data.text)
+        body.innerHTML = markdown(data.text, data.pictures)
       }
       streamBody = null
       updateProgress()
     } else if (type === 'done') {
       flushText()
+      if (job.usingDesktop) endDesktop()
       job.turn = null
       job.done = true
       job.interrupted = data.interrupted
@@ -2373,11 +2527,42 @@ function startTimeline(mine = null, compacting = false) {
         : '')
     if (pics.length && !prior?.pictures?.length) row.open = true
     steps.set(data.id, { ...data, row, output })
+    if (data.desktop) {
+      job.usingDesktop = true
+      if (data.done && data.needsInput && !prior?.done)
+        toast('Управление прервалось. Проверь последнее действие на экране.')
+      if (![...steps.values()].some((step) => step.desktop && !step.done)) {
+        clearTimeout(job.desktopTimer)
+        job.desktopTimer = null
+        job.desktopSlow = false
+      } else if (!job.desktopTimer) {
+        job.desktopTimer = setTimeout(() => {
+          if (job.done || job.stopping || !job.usingDesktop) return
+          job.desktopSlow = true
+          updateProgress()
+          toast('Управление компьютером затянулось. Красный монитор остановит задачу.')
+        }, 30000)
+      }
+      updateComputer()
+    }
     if (!prior) addLive(row)
     updateProgress()
   }
 }
+async function stopTask(task) {
+  if (!task?.turn || task.stopping || task.starting || task.done) return
+  task.stopping = true
+  updateSend()
+  try {
+    await call('stop', { threadId: task.key, expectedTurnId: task.turn })
+  } catch (e) {
+    task.stopping = false
+    updateSend()
+    if (!task.done) throw e
+  }
+}
 function updateSend() {
+  updateComputer()
   const sendButton = $('#send')
   if (!sendButton) return
   const hasDraft = !!text.value.trim() || files.length > 0
@@ -2518,7 +2703,7 @@ function accounts(anchor) {
     button.className = 'account-row' + (selected ? ' selected' : '')
     button.dataset.profile = x.id
     button.innerHTML =
-      '<span class="avatar"></span><b class="clip"></b><span class="quota">' +
+      '<span class="avatar"></span><span class="account-name"><b class="clip"></b><span class="quota-status"></span></span><span class="quota">' +
       ringFace +
       '</span>' +
       (selected ? I('check') : '<span></span>')
@@ -2785,6 +2970,7 @@ async function enter(data) {
   closeManager()
   $('#auth').close()
   profiles = data.profiles
+  if (active !== data.active) closeDrawer()
   if (active !== data.active) finished.clear()
   active = data.active
   inactive = !!data.inactive
@@ -3125,6 +3311,7 @@ async function send() {
       runId: job.runId,
       id,
       text: value,
+      computer,
       extended: windowChoice.enabled,
       autoCompact,
       fast,
@@ -3305,6 +3492,8 @@ async function finishTask(job) {
   if (job.steering) await job.steering.catch(() => {})
   if (jobs.get(job.key) !== job) return
   jobs.delete(job.key)
+  job.usingDesktop = false
+  updateComputer()
   job.live.querySelector('.liveTrace').textContent =
     job.error || job.interrupted ? 'Остановлено' : 'Завершено'
   if (job !== running || opening) {
@@ -3339,10 +3528,11 @@ async function finishTask(job) {
     const data = feed.value
     if (data?.items.length) {
       const savedScroll = followBottom ? null : chatFeed.scrollTop
+      const visibleCount = Math.max(historyPageSize, renderedCount + data.items.length - items.length)
       items = data.items
       tokens = data.tokens || {}
       usageInfo = job.usage?.live ? job.usage : data.usage ? { ...data.usage, model: job.model } : job.usage
-      display(false)
+      display(false, savedScroll === null ? historyPageSize : visibleCount)
       if (savedScroll !== null) {
         followBottom = false
         chatFeed.scrollTop = savedScroll

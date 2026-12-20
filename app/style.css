@@ -994,6 +994,13 @@ dialog[open] h2::before {
   .quota .remaining[stroke-dasharray='0 100'] {
     stroke: none;
   }
+  .quota.exhausted span {
+    color: #ff9797;
+  }
+  .quota .remaining.exhausted {
+    stroke: #812c34;
+    transition: none;
+  }
   [data-tone='warning'] {
     --a: #f5ce59;
   }
@@ -1108,6 +1115,13 @@ dialog[open] h2::before {
     font-size: 13.5px;
     font-weight: 400;
     line-height: 23px;
+  }
+  .history-page {
+    display: flow-root;
+    contain: layout style;
+  }
+  .history-page + .history-page > .time {
+    display: none;
   }
   #bottom {
     padding: 7px 0 12px;
@@ -1330,6 +1344,21 @@ dialog[open] h2::before {
   #mode {
     anchor-name: --mode-button;
     color: var(--mode-color);
+  }
+  #computer .monitor {
+    fill: transparent;
+    transition: fill 150ms, color 150ms;
+  }
+  #computer[aria-pressed='true'] .monitor {
+    fill: currentColor;
+  }
+  #computer[aria-pressed='true'] {
+    color: var(--a);
+    background: transparent;
+    opacity: 1;
+  }
+  #computer.controlling {
+    color: #ff918c;
   }
   #access-menu {
     position: fixed;
@@ -1739,6 +1768,17 @@ dialog[open] h2::before {
   .account-row.selected {
     background: #ffffff08;
   }
+  .account-name {
+    min-width: 0;
+    display: grid;
+    line-height: 1.2;
+  }
+  .quota-status:not(:empty) {
+    color: #ff9090;
+    font-size: 10.5px;
+    font-weight: 550;
+    margin-top: 1px;
+  }
   .account-row .check {
     color: var(--a);
   }
@@ -1768,6 +1808,8 @@ dialog[open] h2::before {
     text-transform: capitalize;
   }
   #box textarea {
+    field-sizing: content;
+    min-height: calc(2lh + 4px);
     padding: 1px 3px 3px;
     font-weight: 400;
   }
@@ -3117,6 +3159,28 @@ body:has(main:not([hidden])) {
   }
   #attachments:not(:empty) {
     margin-bottom: 8px;
+  }
+  #attachments button:not(:has(img)),
+  .message-files .file-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    max-width: min(100%, 270px);
+    padding: 8px 10px;
+    border-radius: 9px;
+    background: #ffffff0e;
+    color: #e8e8e8;
+    text-decoration: none;
+  }
+  #attachments button:not(:has(img)):hover,
+  .message-files .file-chip:hover {
+    background: #ffffff18;
+    text-decoration: none;
+  }
+  #attachments .file,
+  .message-files .file-chip .file {
+    color: var(--a);
+    flex-shrink: 0;
   }
   #attachments button:has(img) {
     position: relative;

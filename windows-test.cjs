@@ -1,0 +1,91 @@
+const {app, BrowserWindow} = require('electron')
+const {Server} = require('./app/server.cjs')
+const {computerConfig,listen} = require('./app/desktop.cjs')
+const fs = require('node:fs')
+const path = require('node:path')
+const assert = require('node:assert/strict')
+const wait = require('node:timers/promises').setTimeout
+const home = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'vesta-windows-'))
+app.setPath('userData',home)
+app.whenReady().then(async () => {
+  const server = new Server('codex',home)
+  const config = computerConfig(true)
+  let ended = false
+  let interrupts = 0
+  const stop = listen({send:()=>ended=true},config.mcp_servers.vesta_windows.env.VESTA_PIPE,()=>interrupts++)
+  const esc = () => require('electron').globalShortcut.isRegistered('Escape')
+  try {
+    await server.ready
+    const {thread:{id:threadId}} = await server.call('thread/start',{config,ephemeral:true,sandbox:'danger-full-access',approvalPolicy:'never'})
+    const win = new BrowserWindow({width:520,height:340,alwaysOnTop:true})
+    win.removeMenu()
+    await win.loadURL('data:text/html,'+encodeURIComponent('<title>Vesta fixture</title><input style="width:95%;height:100px" placeholder="VestaTest">'))
+    const window = win.getNativeWindowHandle().readInt32LE()
+    async function call(action,args={}) {
+      const result = await server.call('mcpServer/tool/call',{threadId,server:'vesta_windows',tool:'desktop',arguments:{window,action,...args}})
+      const data = JSON.parse(result.content[0].text)
+      assert(!data.error,data.error)
+      if (action==='inspect') assert(result.content.some(c=>c.type==='image' && c.data.length>100))
+      return data
+    }
+    const list = await call('list')
+    assert(esc())
+    const panelWindow = () => BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('/desktop.html'))
+    const bar = panelWindow()
+    assert.equal(await bar.webContents.executeJavaScript('document.querySelector("kbd").textContent'),'Esc')
+    await wait(300)
+    const glows = BrowserWindow.getAllWindows().filter(w=>w.webContents.getURL().endsWith('/desktop-glow.html'))
+    const displays = require('electron').screen.getAllDisplays()
+    assert.equal(glows.length, displays.length)
+    for (const glow of glows) {
+      assert(glow.isVisible() && !glow.isFocusable())
+      const bounds = glow.getBounds()
+      assert.deepEqual(bounds, require('electron').screen.getDisplayMatching(bounds).bounds)
+      const shot = await glow.webContents.capturePage()
+      const pixels = shot.toBitmap()
+      const {width,height} = shot.getSize()
+      const alpha = x => pixels[(Math.floor(height/2)*width+x)*4+3]
+      assert(alpha(0)>alpha(18) && alpha(18)>alpha(90) && alpha(Math.floor(width/2))===0)
+    }
+    console.log('PASS blue edges, transparent center, full display bounds')
+    if (process.env.VESTA_BAR_PREVIEW)
+      fs.writeFileSync(process.env.VESTA_BAR_PREVIEW,(await bar.webContents.capturePage()).toPNG())
+    assert(list.windows.some(w=>w.id===window))
+    win.focus()
+    await wait(250)
+    const view = await call('inspect')
+    console.log('PASS Windows screenshot and UIA',view.width,view.height,view.controls.length)
+    await call('click',{x:80,y:82})
+    await call('type',{text:'Vesta 123 Привет'})
+    await wait(150)
+    assert.equal(await win.webContents.executeJavaScript('document.querySelector("input").value'),'Vesta 123 Привет')
+    await call('finish')
+    assert(ended)
+    assert(glows.every(w=>w.isDestroyed()))
+    assert(!esc())
+    console.log('PASS click, typing and finish')
+    await call('list')
+    assert(esc())
+    assert(win.isFocused())
+    await new Promise((resolve,reject) => require('node:child_process').execFile(
+      'powershell.exe',['-NoProfile','-Command',"Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.SendKeys]::SendWait('{ESC}')"],
+      {windowsHide:true},err=>err?reject(err):resolve()))
+    await wait(200)
+    assert.equal(interrupts,1)
+    assert(!esc())
+    await assert.rejects(call('list'))
+    assert.equal(BrowserWindow.getAllWindows().length,1)
+    const stopButton = listen({send:()=>{}},config.mcp_servers.vesta_windows.env.VESTA_PIPE,()=>interrupts++)
+    try {
+      await call('list')
+      const panel = panelWindow()
+      await panel.webContents.executeJavaScript('document.querySelector("button").click()').catch(()=>{})
+      await wait(150)
+      assert.equal(interrupts,2)
+      assert(!esc())
+      assert(panel.isDestroyed())
+      assert.equal(BrowserWindow.getAllWindows().length,1)
+    } finally { stopButton() }
+    console.log('PASS stop and reject further actions')
+  } finally { stop();server.close() }
+}).then(()=>app.exit(0),err=>{console.error(err);app.exit(1)})
