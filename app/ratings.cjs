@@ -1,16 +1,16 @@
 const fs = require('node:fs/promises')
 const path = require('node:path')
-const source = 'https://raw.githubusercontent.com/phuryn/bug-hunt-bench/main/data/benchmark.json'
-const release = 'https://github.com/excedereo/Vesta/releases/download/model-data/ratings.json'
+const source = 'https://raw.githubusercontent.com/excedereo/Vesta/main/app/ratings.json'
+const metric = 'artificial-analysis-intelligence-index'
 const ttl = 12 * 60 * 60 * 1000
-const efforts = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'])
+const efforts = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'])
 const isGPT = (id) => /^gpt-\d+(?:\.\d+)*-[a-z][a-z0-9-]*$/.test(id)
 const isClaude = (id) => /^claude-[a-z]+-\d+(?:-\d+)?$/.test(id)
 
 function validate(data) {
   if (
-    data?.schema !== 1 ||
-    data.total !== 105 ||
+    data?.schema !== 2 ||
+    data.metric !== metric ||
     !/^\d{4}-\d\d-\d\d$/.test(data.updated) ||
     !Number.isFinite(Date.parse(data.updated)) ||
     !Array.isArray(data.rows) ||
@@ -18,7 +18,7 @@ function validate(data) {
   )
     throw Error('Invalid benchmark schema')
   const seen = new Set()
-  const rows = data.rows.map(({ id, effort, score, runs }) => {
+  const rows = data.rows.map(({ id, effort, score }) => {
     const key = id + ':' + effort
     if (
       typeof id !== 'string' ||
@@ -27,32 +27,15 @@ function validate(data) {
       !efforts.has(effort) ||
       !Number.isFinite(score) ||
       score < 0 ||
-      score > data.total ||
-      !Number.isSafeInteger(runs) ||
-      runs < 2 ||
+      score > 100 ||
       seen.has(key)
     )
       throw Error('Invalid benchmark entry')
     seen.add(key)
-    return { id, effort, score, runs }
+    return { id, effort, score }
   })
   if (!rows.some((r) => isGPT(r.id)) || !rows.some((r) => isClaude(r.id))) throw Error('Missing model family')
-  return { schema: 1, updated: data.updated, total: data.total, rows }
-}
-
-function normalize({ meta, runs }) {
-  const rows = runs
-    .filter(
-      (r) =>
-        !r.superseded &&
-        r.effort_status === 'first_party' &&
-        r.n_runs >= 2 &&
-        efforts.has(r.effort) &&
-        ((r.harness === 'Codex CLI' && isGPT(r.model_id)) ||
-          (r.harness === 'Claude Code' && isClaude(r.model_id))),
-    )
-    .map((r) => ({ id: r.model_id, effort: r.effort, score: r.fixed, runs: r.n_runs }))
-  return validate({ schema: 1, updated: meta.updated, total: meta.planted_total, rows })
+  return { schema: 2, metric, updated: data.updated, rows }
 }
 
 async function download(url, limit) {
@@ -67,15 +50,8 @@ async function download(url, limit) {
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
-async function upstream() {
-  return normalize(await download(source, 8 * 1024 * 1024))
-}
 async function latest() {
-  try {
-    return validate(await download(release, 256 * 1024))
-  } catch {
-    return upstream()
-  }
+  return download(source, 256 * 1024)
 }
 
 async function refresh(root, emit, load = latest) {
@@ -103,12 +79,9 @@ async function refresh(root, emit, load = latest) {
     await fs.writeFile(file + '.tmp', JSON.stringify({ checked: Date.now(), data }))
     await fs.rename(file + '.tmp', file)
     emit('ratings', data)
-    emit('log', 'Bug Hunt Bench · ' + data.updated)
+    emit('log', 'Artificial Analysis · ' + data.updated)
   } catch {
     emit('log', 'Рейтинги недоступны · локальные данные от ' + previous.updated)
   }
 }
-module.exports = { refresh, validate, normalize, upstream }
-if (require.main === module) {
-  upstream().then((data) => process.stdout.write(JSON.stringify(data, null, 2) + '\n'))
-}
+module.exports = { refresh, validate }

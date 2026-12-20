@@ -1,4 +1,5 @@
 const fs = require('node:fs')
+const { userMessage } = require('./images.cjs')
 const path = require('node:path')
 const { createInterface } = require('node:readline')
 
@@ -6,17 +7,31 @@ function message(event) {
   const item = event.item
   if (event.type === 'item_completed' && ['UserMessage', 'AgentMessage'].includes(item?.type)) {
     if (!Array.isArray(item.content)) return
+    if (item.type === 'UserMessage') return userMessage(item.content)
     return {
-      user: item.type === 'UserMessage',
+      user: false,
       text: item.content.map((part) => part?.text || '[Вложение]').join('\n'),
     }
   }
 }
 
-async function metadata(file, root, withItems = false) {
+function appendMessage(items, item, phase) {
+  const previous = items.at(-1)
+  const pending = previous?.steps && !previous.text
+  if (!item.user && phase === 'commentary') {
+    if (!item.text?.trim()) return
+    const note = { kind: 'commentary', text: item.text }
+    if (pending) previous.steps.push(note)
+    else items.push({ user: false, text: '', steps: [note] })
+  } else if (!item.user && pending) previous.text = item.text
+  else items.push(item)
+}
+
+async function metadata(file, root, withItems = false, stale = () => false) {
   const data = { items: [], tokens: {}, usage: null }
   if (!file?.endsWith('.jsonl') || !root) return data
   const legacy = []
+  let input
   let previous = 0
   let turn
   try {
@@ -24,8 +39,11 @@ async function metadata(file, root, withItems = false) {
     const relative = path.relative(await fs.promises.realpath(root), source)
     if (relative.startsWith('..') || path.isAbsolute(relative)) return data
 
-    const lines = createInterface({ input: fs.createReadStream(source), crlfDelay: Infinity })
+    if (stale()) return data
+    input = fs.createReadStream(source)
+    const lines = createInterface({ input, crlfDelay: Infinity })
     for await (const line of lines) {
+      if (stale()) return data
       if (!withItems && !line.includes('"token_count"') && !line.includes('"task_started"')) continue
       let record
       try {
@@ -48,13 +66,23 @@ async function metadata(file, root, withItems = false) {
         previous = total
       } else if (withItems) {
         const item = message(event)
-        if (item) data.items.push(item)
+        if (item) appendMessage(data.items, item, event.item.phase ?? event.phase)
         else if (['user_message', 'agent_message'].includes(event.type))
-          legacy.push({ user: event.type === 'user_message', text: event.message })
+          appendMessage(
+            legacy,
+            {
+              user: event.type === 'user_message',
+              text: event.message,
+              ...(event.local_images?.length ? { images: event.local_images } : {}),
+            },
+            event.phase,
+          )
       }
     }
   } catch (error) {
     if (!['ENOENT', 'EACCES', 'EPERM'].includes(error.code)) throw error
+  } finally {
+    input?.destroy()
   }
   if (!data.items.length) data.items = legacy
   return data

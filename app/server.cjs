@@ -23,14 +23,21 @@ class Server {
     this.pending = new Map()
     this.seq = 0
     const stop = () => {
+      if (this.dead) return
       this.dead = true
       for (const p of this.pending.values()) p.reject(Error('Codex CLI остановлен'))
       this.pending.clear()
+      this.onDisconnect?.()
     }
     this.proc.once('error', stop)
     this.proc.once('exit', stop)
     this.proc.stdin.on('error', stop)
-    readline.createInterface({ input: this.proc.stdout }).on('line', (line) => {
+    this.proc.stdout.on('error', stop)
+    this.proc.stdout.once('end', stop)
+    const reader = readline.createInterface({ input: this.proc.stdout })
+    reader.on('error', stop)
+    reader.on('line', (line) => {
+      if (this.dead) return
       let m
       try {
         m = JSON.parse(line)
@@ -84,29 +91,47 @@ class Server {
     }, 1500).unref()
   }
 }
-async function history(servers) {
+function previewTitle(preview = '') {
+  const request = (preview || '').split(/## My request(?: for Codex)?:/i).pop()
+  return request.trim().replace(/^>\s*/, '').split(/\r?\n/)[0].slice(0, 180) || 'Новый чат'
+}
+
+async function history(servers, previousLabels) {
   const index = new Map()
   const results = await Promise.allSettled(
     servers.map(async (server) => {
       await server.ready
       let cursor = null
+      let sortKey = 'recency_at'
       do {
-        const page = await server.call('thread/list', {
+        const params = {
           limit: 100,
+          sortKey,
           cursor,
           currentAccountOnly: false,
           modelProviders: [],
-        })
+        }
+        let page
+        try {
+          page = await server.call('thread/list', params)
+        } catch (error) {
+          if (cursor || !/recency_at|invalid params|unknown variant/i.test(error.message)) throw error
+          sortKey = 'updated_at'
+          page = await server.call('thread/list', { ...params, sortKey })
+        }
         for (const t of page.data) {
+          const prior = previousLabels?.get(t.id)
           if (!index.has(t.id) || index.get(t.id).updatedAt < t.updatedAt)
             index.set(t.id, {
               id: t.id,
-              title: t.name || t.preview || 'Новый чат',
+              parent: t.forkedFromId,
+              title: t.name || prior?.title || previewTitle(t.preview),
               updatedAt: t.updatedAt,
+              recencyAt: t.recencyAt ?? t.updatedAt,
               server,
               path: t.path,
               cwd: t.cwd,
-              section: t.section?.name,
+              section: t.section?.name || prior?.section,
               model: t.model,
             })
         }
@@ -114,6 +139,10 @@ async function history(servers) {
       } while (cursor)
     }),
   )
-  return { index, errors: results.filter((x) => x.status === 'rejected').map((x) => x.reason.message) }
+  const ordered = new Map([...index].sort((a, b) => b[1].recencyAt - a[1].recencyAt))
+  return {
+    index: ordered,
+    errors: results.filter((x) => x.status === 'rejected').map((x) => x.reason.message),
+  }
 }
 module.exports = { Server, history }

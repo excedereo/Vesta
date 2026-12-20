@@ -74,3 +74,18 @@ test('Only detach the thread whose window changes', async () => {
   assert.deepEqual(calls, [['thread/unsubscribe', { threadId: 'b' }]])
   assert.deepEqual([...server.threadWindows], [['a', null]])
 })
+
+test('Auto-compaction follows the selected window and uses CLI defaults when unset', async () => {
+  const { compactLimit } = require('./app/context.cjs')
+  const server = {
+    contextModels: new Map([['demo', { window: 258400, extended: 828400 }]]),
+    threadWindows: new Map([['chat', null]]),
+    call: async (op) => assert.equal(op, 'thread/unsubscribe'),
+  }
+  assert.equal(compactLimit(server, 'demo', false, 80), 206720)
+  assert.equal(compactLimit(server, 'demo', true, 90), 745560)
+  assert.equal(compactLimit(server, 'demo', false, 0), null)
+  assert.equal(compactLimit(server, 'unknown', false, 90), null)
+  await prepareWindow(server, 'chat', 'demo', false, 206720)
+  assert.equal(server.threadWindows.has('chat'), false)
+})

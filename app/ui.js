@@ -5,12 +5,12 @@ let profiles = [],
   active,
   id = null,
   chats = [],
-  running = false,
+  running = null,
   timer,
   limits
 function error(e) {
-  $('#auth').close()
-  $('#error').textContent = String(e.message || e).replace(/^.*?Error: /, '')
+  $('#toast').hidden = true
+  $('#error').textContent = String(e?.message || e).replace(/^.*?Error: /, '')
   $('#error').hidden = false
   clearTimeout(timer)
   timer = setTimeout(() => ($('#error').hidden = true), 9000)
@@ -26,6 +26,7 @@ function stage(n) {
     'Готово',
   ][n]
   $('.track').setAttribute('aria-valuenow', n)
+  $('.track span').style.removeProperty('width')
 }
 function row(parent, text, action) {
   const el = document.createElement('button')
@@ -58,6 +59,9 @@ const paths = {
   shield: 'M12 2L21 6V11Q21 18 12 22Q3 18 3 11V6ZM8 12L11 15L16 9',
   unlock:
     'M7 10V7a5 5 0 0 1 9.9-1M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2ZM12 14v3',
+  terminal: 'M3 4H21V20H3ZM7 9L10 12L7 15M13 15H17',
+  comment: 'M6 4H18Q21 4 21 7V15Q21 18 18 18H10L5 21V18Q3 18 3 15V7Q3 4 6 4ZM7 9H17M7 13H13',
+  photo: 'M3 4H21V20H3ZM3 17L10 10L15 15L18 12L21 15M16 8H17',
   send: 'M12 20V4M5 11L12 4L19 11',
   close: 'M5 5L19 19M19 5L5 19',
   min: 'M4 12H20',
@@ -110,12 +114,12 @@ const quota = new Map()
 const pinned = new Set(getPref('pins', [])),
   folded = new Set(getPref('folded', []))
 let simple = getPref('simple', false),
-  reverse = getPref('reverse', false),
+  oldestFirst = getPref('chatOrder', 'newest') === 'oldest',
   wide = getPref('wide', false)
 let models = [],
   model = '',
   effort = '',
-  mode = 'read',
+  mode = getPref('accessMode', 'full'),
   folder = null,
   files = [],
   drafts = new Map(),
@@ -123,13 +127,12 @@ let models = [],
   changes = [],
   usageInfo = null,
   tokens = {},
-  live,
-  steps,
   loading = false,
   inactive = false
 let trail = [null],
   at = 0
 const access = { read: 'Только чтение', workspace: 'Рабочая папка', full: 'Полный доступ' }
+if (!Object.hasOwn(access, mode)) mode = 'read'
 const accessIcons = { read: 'shield', workspace: 'folder', full: 'unlock' }
 const accessMenu = $('#access-menu')
 accessMenu.innerHTML = Object.entries(access)
@@ -227,99 +230,110 @@ function moveDots(n, index) {
 }
 let ratings
 const ratingNumber = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 })
-const ratingButton = $('#benchmark')
 const ratingDetails = $('#benchmark-details')
 $('#benchmark-link').onclick = () => call('benchmark')
 function modelScores(id) {
   return (ratings?.rows || []).filter((row) => row.id === id).sort((a, b) => b.score - a.score)
 }
-function updateComparison() {
-  ratingButton.hidden = !ratings
-  if (!ratings) return
-  const rows = modelScores(model)
-  const exact = rows.find((row) => row.effort === effort)
-  const score = exact ? ratingNumber.format(exact.score) : '—'
-  const closest =
-    exact &&
-    ratings.rows
-      .filter((row) => row.id.startsWith('claude-'))
-      .sort((a, b) => Math.abs(a.score - exact.score) - Math.abs(b.score - exact.score))[0]
-  const near = closest && Math.abs(exact.score - closest.score) <= 3
-  const detail = $('#benchmark-copy')
-  let comparison = ''
-  if (closest) {
-    const name = closest.id.replace(
-      /^claude-([a-z]+)-(\d+)(?:-(\d+))?$/,
-      (_, family, major, minor) =>
-        family[0].toUpperCase() + family.slice(1) + ' ' + major + (minor ? '.' + minor : ''),
+const effortOrder = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
+function comparisonFor(m) {
+  const target = m.model === model ? effort : preferredEffort(m)
+  const claude = (ratings?.rows || []).filter((row) => row.id.startsWith('claude-'))
+  const shared = new Set(claude.map((row) => row.effort))
+  const rows = modelScores(m.model).filter((row) => shared.has(row.effort))
+  const measured =
+    rows.find((row) => row.effort === target) ??
+    rows.reduce(
+      (highest, row) =>
+        !highest || effortOrder.indexOf(row.effort) > effortOrder.indexOf(highest.effort) ? row : highest,
+      null,
     )
-    const label = esc(name + ' · ' + levelName(closest.effort))
-    if (near) comparison = '≈ ' + label
-    else comparison = 'Подробнее'
-    detail.innerHTML =
-      '<b>Исправлено ошибок из ' +
-      ratings.total +
-      '</b>' +
-      '<div class="row"><span>' +
-      esc((models.find((m) => m.model === model)?.name || model) + ' · ' + levelName(effort)) +
-      '</span>' +
-      gap +
-      '<strong>' +
-      score +
-      '</strong></div>' +
-      '<div class="row"><span>' +
-      label +
-      '</span>' +
-      gap +
-      '<strong>' +
-      ratingNumber.format(closest.score) +
-      '</strong></div>' +
-      '<small>Ближайший результат Claude. Среднее по ' +
-      exact.runs +
-      ' запускам Codex CLI и ' +
-      closest.runs +
-      ' запускам Claude Code. Сравнение только по этому тесту.</small>'
-  } else {
-    comparison = 'Нет замера'
-    detail.innerHTML =
-      '<b>Нет результата для этого уровня</b><small>Показаны только проверенные уровни этой модели.</small>' +
-      rows
-        .map(
-          (row) =>
-            '<div class="row">' +
-            esc(levelName(row.effort)) +
-            gap +
-            '<strong>' +
-            ratingNumber.format(row.score) +
-            ' / ' +
-            ratings.total +
-            '</strong></div>',
-        )
-        .join('')
-  }
-  detail.innerHTML += '<small>Данные от ' + esc(ratings.updated) + '</small>'
-  ratingButton.innerHTML =
-    '<span>Bug Hunt <b>' +
-    score +
-    '</b></span>' +
-    gap +
-    '<span class="clip">' +
-    comparison +
-    '</span>' +
-    I('chev')
-}
-function modelRating(m) {
-  const best = modelScores(m.model)[0]
-  const hint = best
-    ? 'Bug Hunt Bench · ' + levelName(best.effort) + ' · ' + best.score + ' / ' + ratings.total
-    : 'Нет замеров'
-  return (
-    '<span class="model-rating" title="' +
-    esc(hint) +
-    '">' +
-    (best ? ratingNumber.format(best.score) : '—') +
-    '</span>'
+  if (!measured) return
+  const match = claude
+    .filter((row) => row.effort === measured.effort)
+    .sort((a, b) => Math.abs(a.score - measured.score) - Math.abs(b.score - measured.score))[0]
+  const family = claude.filter((row) => row.id === match.id).sort((a, b) => b.score - a.score)
+  const closest = family.find((row) => row.score <= measured.score) ?? family.at(-1)
+  const name = closest.id.replace(
+    /^claude-([a-z]+)-(\d+)(?:-(\d+))?$/,
+    (_, family, major, minor) =>
+      'Claude ' + family[0].toUpperCase() + family.slice(1) + ' ' + major + (minor ? '.' + minor : ''),
   )
+  const fallback = measured.effort !== target
+  const near = Math.abs(measured.score - closest.score) <= 3
+  const sign = closest.score > measured.score ? '<' : near ? '≈' : '>'
+  const label = (m.name || m.model).replace(/^GPT-([\d.]+)[ -](.+)$/i, '$2 $1')
+  const level = (key) => (key === 'xhigh' ? 'xHigh' : key[0].toUpperCase() + key.slice(1))
+  const brief =
+    label +
+    ' ' +
+    level(measured.effort) +
+    (fallback ? '*' : '') +
+    ' ' +
+    sign +
+    ' ' +
+    name.replace(/^Claude /, '') +
+    ' ' +
+    level(closest.effort)
+  return { measured, closest, name, fallback, near, brief, target }
+}
+function showComparison(m, { measured, closest, name, fallback, near, target }) {
+  const row = (title, entry) =>
+    '<div class="row"><span>' +
+    esc(title) +
+    '<small>' +
+    esc(levelName(entry.effort)) +
+    '</small></span>' +
+    gap +
+    '<strong>' +
+    ratingNumber.format(entry.score) +
+    '</strong></div>'
+  const selected = m.name || m.model
+  $('#benchmark-copy').innerHTML =
+    '<b>Intelligence Index</b>' +
+    row(selected, measured) +
+    row(name, closest) +
+    (fallback
+      ? '<small class="fallback">* Для режима «' +
+        esc(levelName(target)) +
+        '» нет пары замеров. Модель Claude выбрана на самом высоком общем уровне — «' +
+        esc(levelName(measured.effort)) +
+        '».</small>'
+      : '') +
+    '<small>Модель Claude выбираем на том же уровне мышления. ' +
+    (closest.score > measured.score
+      ? 'Все её результаты выше, показан минимальный. '
+      : 'Показан ближайший балл не выше результата Codex. ') +
+    (near
+      ? 'Разница в пределах трёх баллов.'
+      : 'Разница — ' + ratingNumber.format(Math.abs(measured.score - closest.score)) + '.') +
+    '</small>' +
+    '<small class="credit">Снимок от ' +
+    esc(ratings.updated) +
+    '</small>'
+}
+function renderComparisons() {
+  const panel = pop.querySelector('.estimate')
+  const button = $('#comparison-template').content.firstElementChild.cloneNode(true)
+  panel.replaceChildren(button)
+  function preview(m, result) {
+    panel.hidden = !result
+    if (!result) return
+    button.querySelector('span').textContent = result.brief
+    button.setAttribute('aria-label', result.brief + '. Оценка по Artificial Analysis. Подробнее')
+    button.onclick = () => showComparison(m, result)
+  }
+  let initial
+  for (const option of pop.querySelectorAll('.model-option')) {
+    const m = models.find((x) => 'model:' + x.model === option.dataset.action)
+    const result = m && comparisonFor(m)
+    option.querySelector('.model-rating').textContent = result
+      ? ratingNumber.format(result.measured.score)
+      : '—'
+    option.onpointerenter = option.onfocus = () => preview(m, result)
+    if (!initial || m?.model === model) initial = option
+  }
+  if (initial) initial.onfocus()
 }
 
 const effortHelp = {
@@ -368,7 +382,6 @@ function renderEffort() {
     $('#pick-model').innerHTML = esc(m.name || model) + I('chev')
   $('#reset-effort').title = 'По умолчанию — ' + levelName(m.effort || m.efforts[0])
   moveDots(n, index)
-  updateComparison()
   const help = effortHelp[effort]
   const summary = $('#reason-summary')
   summary.inert = !help
@@ -420,11 +433,25 @@ const short = (s) => s?.split(/[\\/]/).pop() || ''
 const fmt = (n) => n.toLocaleString('ru-RU')
 const toast = (t) => {
   clearTimeout(timer)
+  $('#error').hidden = true
   $('#toast').textContent = t
   $('#toast').hidden = false
   timer = setTimeout(() => ($('#toast').hidden = true), 2400)
 }
 const btn = (a, t, cls = '') => '<button class="' + cls + '" data-action="' + esc(a) + '">' + t + '</button>'
+const jobs = new Map()
+const finished = new Map()
+function taskBadge(key) {
+  const result = finished.get(key)
+  if (jobs.has(key))
+    return '<span class="task-badge working" role="img" aria-label="В работе" title="В работе"></span>'
+  if (!result) return ''
+  return !result.error
+    ? '<span class="task-badge ready" role="img" aria-label="Ответ готов" title="Ответ готов"></span>'
+    : '<span class="task-badge failed" role="img" aria-label="Ошибка" title="' +
+        esc(result.error) +
+        '">!</span>'
+}
 const rowChat = (c) =>
   btn(
     'go:' + c.id,
@@ -433,7 +460,8 @@ const rowChat = (c) =>
       esc(c.title) +
       '">' +
       esc(c.title) +
-      '</span>',
+      '</span>' +
+      taskBadge(c.id),
     c.id === id ? 'active' : '',
   )
 $('#brand').innerHTML =
@@ -448,7 +476,7 @@ function nav() {
   const groups = new Map(),
     recent = [],
     pins = []
-  for (const c of reverse ? [...chats].reverse() : chats) {
+  for (const c of oldestFirst ? [...chats].reverse() : chats) {
     if (pinned.has(c.id)) {
       pins.push(c)
       continue
@@ -481,16 +509,19 @@ function nav() {
   sync()
 }
 function sync() {
-  const blocked = running || loading || inactive
+  const blocked = !!running?.starting || !!running?.steering || loading || inactive
   $('#back').disabled = blocked || at === 0
   $('#forward').disabled = blocked || at === trail.length - 1
-  $('#create').disabled = blocked
-  $('#profile').disabled = running || loading
-  $('#send').disabled = loading || inactive
-  $('main').style.setProperty('--w', wide ? '900px' : '760px')
+  $('#create').disabled = blocked && !opening
+  $('#profile').disabled = !!running || jobs.size > 0 || loading
+  $('#profile').title = jobs.size
+    ? 'Сначала дождись завершения задач во всех чатах'
+    : profiles.find((x) => x.id === active)?.email || ''
+  updateSend()
+  $('main').style.setProperty('--w', wide ? '900px' : '736px')
 }
 function panel(visible) {
-  $('.quota')?.remove()
+  $('button.quota')?.remove()
   $('aside').hidden = !visible
   if (visible) $('footer').insertAdjacentHTML('beforeend', ring)
   usage()
@@ -512,7 +543,7 @@ function header() {
     '</strong>' +
     icon('options', 'down', 'Действия с чатом') +
     gap +
-    (changes.length ? btn('diff', I('file') + counts(changes), 'diff') : '') +
+    (changes.length ? btn('diff', I('file') + counts(changes.flatMap((turn) => turn.files)), 'diff') : '') +
     (id ? icon('pin', 'pin', pinned.has(id) ? 'Открепить' : 'Закрепить') : '') +
     icon('drawer', 'right', 'Сведения о чате')
   if (pinned.has(id)) $('[data-action=pin]').classList.add('pinned')
@@ -521,8 +552,11 @@ function chooseModel(name) {
   const m = models.find((x) => x.model === name) || models.find((x) => x.default) || models[0]
   model = m?.model || ''
   fast = !!m?.fastTier && getPref(fastKey(), false) === true
-  const saved = getPref('effort.' + model, '')
-  effort = m?.efforts.includes(saved) ? saved : m?.efforts.includes(m.effort) ? m.effort : m?.efforts[0] || ''
+  effort = preferredEffort(m)
+}
+function preferredEffort(m) {
+  const saved = getPref('effort.' + m?.model, '')
+  return m?.efforts.includes(saved) ? saved : m?.efforts.includes(m.effort) ? m.effort : m?.efforts[0] || ''
 }
 function tools() {
   if (reasoning.matches(':popover-open')) reasoning.hidePopover()
@@ -551,14 +585,18 @@ function tools() {
     '</span>' +
     (m?.efforts.length ? '<span id="effort" class="clip">' + esc(levelName(effort)) + '</span>' : I('down')) +
     '</button>' +
+    (running
+      ? '<button class="icon" id="stop" data-action="stop" title="Остановить" aria-label="Остановить">' +
+        '<svg viewBox="0 0 11 11" aria-hidden="true"><rect width="11" height="11" rx="2" fill="currentColor"/></svg></button>'
+      : '') +
     '<button class="icon" id="send" data-action="send" title="' +
-    (running ? 'Остановить' : 'Отправить') +
+    (running ? 'Уточнить задачу' : 'Отправить') +
     '">' +
-    (running ? '■' : I('send')) +
+    I('send') +
     '</button>'
   renderFast(m)
   $('.tools')
-    .querySelectorAll('button:not(#send)')
+    .querySelectorAll('button:not(#send):not(#stop):not([data-action=attach])')
     .forEach((b) => (b.disabled = loading || running || inactive))
   fileList()
   usage()
@@ -605,17 +643,21 @@ function windows(now = Date.now(), source = limits) {
 function quotaArc(d) {
   return `<path d="${d}"/><path class="remaining" d="${d}" pathLength="100" stroke-dasharray="0 100"/>`
 }
-const ring = `<button data-action="limits" class="quota" aria-label="Лимиты">
-  <svg viewBox="0 0 40 40" aria-hidden="true">
+const ringFace = `<svg viewBox="0 0 40 40" aria-hidden="true">
     ${quotaArc('M2.25 17 A18 18 0 0 1 37.75 17')}
     ${quotaArc('M2.25 23 A18 18 0 0 0 37.75 23')}
-  </svg><span>—</span></button>`
+  </svg><span>—</span>`
+const ring = `<button data-action="limits" class="quota" aria-label="Лимиты">${ringFace}</button>`
 let nextLimitCheck = 0
 function updateRing() {
-  const b = $('.quota')
+  const b = $('button.quota')
   if (!b) return
   const list = windows()
   paintRing(b, list)
+  for (const row of pop.querySelectorAll('.account-row')) {
+    const data = quota.get(row.dataset.profile)
+    if (data) paintRing(row.querySelector('.quota'), windows(Date.now(), data))
+  }
   if (manager.open)
     for (const card of cards.children) {
       const data = quota.get(card.dataset.profile)
@@ -697,7 +739,7 @@ function modelMenu(b, older = false) {
           esc(m.name || m.model) +
           '</span>' +
           gap +
-          modelRating(m) +
+          '<span class="model-rating"></span>' +
           '<span class="model-size">' +
           (size ? fmt(size) : '—') +
           '</span>' +
@@ -718,7 +760,8 @@ function modelMenu(b, older = false) {
     ? fmt(selected.window) +
       ' → ' +
       fmt(selected.extended) +
-      ' токенов<br>Для этого чата со следующего запроса. Большой контекст может быстрее расходовать лимит.'
+      ' токенов<button class="context-info" popovertarget="context-warning" aria-label="Об изменении контекста">!</button>' +
+      '<div id="context-warning" popover>Для этого чата со следующего запроса. Большой контекст может быстрее расходовать лимит.</div>'
     : 'Для этой модели нет данных о большем окне.'
   const nav =
     '<button class="model-versions">' +
@@ -727,11 +770,20 @@ function modelMenu(b, older = false) {
   const heading =
     '<div class="model-columns"><span>Модель</span>' +
     gap +
-    '<span title="Лучший результат модели в Bug Hunt Bench из 105">Bug Hunt · макс.</span><span>Контекст</span></div>'
+    '<span title="Artificial Analysis Intelligence Index">Индекс</span><span>Контекст</span></div>'
+  const estimatePanel = '<div class="estimate" hidden></div>'
   const content = older
-    ? nav + heading + list
-    : heading + list + (previous.length ? nav : '') + toggle + '<div class="long-note">' + note + '</div>'
+    ? nav + heading + list + estimatePanel
+    : heading +
+      list +
+      (previous.length ? nav : '') +
+      estimatePanel +
+      toggle +
+      '<div class="long-note">' +
+      note +
+      '</div>'
   menu(b, '<div class="model-menu">' + content + '</div>')
+  renderComparisons()
   const versions = pop.querySelector('.model-versions')
   if (versions) {
     versions.setAttribute('aria-label', older ? 'Назад к актуальным моделям' : 'Показать старые версии')
@@ -750,7 +802,22 @@ function modelMenu(b, older = false) {
       { duration: 150, easing: ease },
     )
 }
-function toggleWindow() {
+const notice = $('#notice')
+function ask(title, detail, action, danger = false) {
+  if (notice.open) return Promise.resolve(false)
+  notice.returnValue = 'cancel'
+  notice.querySelector('strong').textContent = title
+  notice.querySelector('p').textContent = detail
+  const accept = notice.querySelector('[value=accept]')
+  accept.textContent = action || 'Закрыть'
+  accept.classList.toggle('danger', danger)
+  notice.querySelector('[autofocus]').hidden = !action
+  return new Promise((resolve) => {
+    notice.onclose = () => resolve(notice.returnValue === 'accept')
+    notice.showModal()
+  })
+}
+async function toggleWindow() {
   const m = models.find((x) => x.model === model)
   if (!m?.extended) return
   const enabled = !choice(m).enabled
@@ -758,9 +825,11 @@ function toggleWindow() {
   if (
     !enabled &&
     usageInfo?.used > size &&
-    !confirm(
-      'Текущий контекст больше стандартного окна. Codex может сжать историю при следующем сообщении. Уменьшить окно?',
-    )
+    !(await ask(
+      'Уменьшить окно контекста?',
+      'Текущий контекст больше стандартного окна. Codex может сжать историю при следующем сообщении.',
+      'Уменьшить',
+    ))
   )
     return
   setWindowChoice({ enabled, pending: true })
@@ -791,6 +860,7 @@ function usage() {
   const refocus = document.activeElement?.dataset.action === 'context'
   $('.line').innerHTML =
     btn('context', context, 'ctx') +
+    btn('compression', I('down'), 'compact-menu') +
     (enabled ? '<span class="long-tag" title="Расширенный контекст">Расш.</span>' : '') +
     gap
   if ($('aside').hidden) {
@@ -798,6 +868,12 @@ function usage() {
     updateRing()
   }
   const button = $('.line .ctx')
+  const compactButton = $('.compact-menu')
+  compactButton.title = running?.compacting
+    ? 'Сжимаем контекст…'
+    : 'Сжатие контекста · ' + (autoCompact ? autoCompact + '%' : 'Авто')
+  compactButton.setAttribute('aria-label', compactButton.title)
+  compactButton.disabled = running || loading
   const hint = [
     'Контекст: ' +
       (used == null ? '—' : fmt(used)) +
@@ -821,11 +897,62 @@ function usage() {
 }
 
 function inline(s) {
-  return esc(s)
-    .replace(/\x60([^\x60\n]+)\x60/g, '<code>$1</code>')
-    .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+  const pattern =
+    /\x60([^\x60\n]+)\x60|\[([^\]\n]+)\]\(((?:[^()\n]|\([^()\n]*\))+)\)|https?:\/\/[^\s<>"\x60]+/gi
+  const plain = (value) => esc(value).replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+  let result = '',
+    pos = 0
+  for (const match of s.matchAll(pattern)) {
+    result += plain(s.slice(pos, match.index))
+    const [raw, code, label, target] = match
+    pos = match.index + raw.length
+    if (code) {
+      result += '<code>' + esc(code) + '</code>'
+      continue
+    }
+    let url = target ? target.trim().replace(/^<(.+)>$/, '$1') : raw.replace(/[.,;:!?»]+$/, '')
+    if (!target && url.endsWith(')') && url.split(')').length > url.split('(').length) url = url.slice(0, -1)
+    if (!/^(?:https?:\/\/|file:\/\/\/|[a-z]:[\\/])/i.test(url)) {
+      result += plain(raw)
+      continue
+    }
+    const local = !/^https?:/i.test(url)
+    result +=
+      '<a href="#" class="chat-link" data-url="' +
+      esc(url) +
+      '" title="' +
+      esc(local ? 'Показать в папке · ' + url : url) +
+      '">' +
+      (local ? I('file') : '') +
+      plain(label || url) +
+      '</a>'
+    if (!target) result += esc(raw.slice(url.length))
+  }
+  return result + plain(s.slice(pos))
 }
-function markdown(s) {
+function picture(src, name, kind) {
+  return (
+    '<button class="picture ' +
+    kind +
+    '" title="' +
+    esc(name) +
+    '"><img loading="lazy" src="' +
+    esc(src) +
+    '" alt="' +
+    esc(name) +
+    '"></button>'
+  )
+}
+function markdown(s, pictures = {}) {
+  const format = (text) =>
+    text
+      .split(/(\x60[^\x60\n]*\x60|!\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))+\))/g)
+      .map((part) =>
+        Object.hasOwn(pictures, part)
+          ? picture(pictures[part], part.slice(2, part.indexOf(']')) || 'Изображение', 'answer-image')
+          : inline(part),
+      )
+      .join('')
   return s
     .split('\x60\x60\x60')
     .map((part, i) => {
@@ -839,13 +966,13 @@ function markdown(s) {
               '<ul>' +
               x
                 .split('\n')
-                .map((l) => '<li>' + inline(l.slice(2)) + '</li>')
+                .map((l) => '<li>' + format(l.slice(2)) + '</li>')
                 .join('') +
               '</ul>'
             )
           return (
             '<p>' +
-            inline(x)
+            format(x)
               .replace(/^#{1,6} (.*)$/gm, '<b>$1</b>')
               .replaceAll('\n', '<br>') +
             '</p>'
@@ -858,7 +985,7 @@ function markdown(s) {
 function counts(list) {
   let a = 0,
     d = 0
-  for (const c of list) {
+  for (const c of list.flatMap((file) => file.patches || [file])) {
     for (const l of (c.diff || '').trimEnd().split('\n')) {
       if (c.kind?.type === 'add') {
         if (c.diff) a++
@@ -870,32 +997,102 @@ function counts(list) {
   }
   return '<span class="plus">+' + a + '</span> <span class="minus">−' + d + '</span>'
 }
-function trace(list, duration, working = false) {
-  const time = duration != null ? ' · ' + Math.max(1, Math.round(duration / 1000)) + ' с' : ''
-  const title = working
-    ? 'В работе…'
-    : list.length
-      ? 'Действия · ' + list.length + time
-      : 'Ответ за ' + Math.max(1, Math.round(duration / 1000)) + ' с'
+function elapsed(ms) {
+  const seconds = Math.max(1, Math.round(ms / 1000))
+  return seconds < 60
+    ? seconds + ' с'
+    : Math.floor(seconds / 60) + ' мин' + (seconds % 60 ? ' ' + (seconds % 60) + ' с' : '')
+}
+function trace(list, duration, index) {
+  const time = duration == null ? '' : ' · ' + elapsed(duration)
+  if (!list.length) return '<div class="trace-time">' + I('logo') + 'Ответ за ' + elapsed(duration) + '</div>'
+  const count = list.filter((step) => step.kind !== 'commentary').length
   return (
-    '<details class="work"><summary>' +
+    '<details class="work" data-turn-index="' +
+    index +
+    '"><summary>' +
     I('logo') +
-    title +
-    (list.length ? I('chev') : '') +
-    '</summary><div class="trace">' +
-    list
-      .map(
-        (x) =>
-          '<div>' +
-          esc(x.label) +
-          (x.status ? ' · ' + esc(x.status) : '') +
-          (x.output ? '<pre>' + esc(x.output) + '</pre>' : '') +
-          '</div>',
-      )
-      .join('') +
-    '</div></details>'
+    (count ? 'Действия · ' + count : 'Ход работы') +
+    time +
+    I('chev') +
+    '</summary><div class="trace"></div></details>'
   )
 }
+function traceRow(step, index) {
+  if (step.kind === 'commentary')
+    return (
+      '<div class="trace-note">' +
+      I('comment') +
+      '<div>' +
+      markdown(step.text, step.pictures) +
+      '</div></div>'
+    )
+  const failed = ['failed', 'declined'].includes(step.status)
+  let { glyph, label } = describeStep({ ...step, done: true }, failed)
+  const command = step.kind === 'commandExecution'
+  if (command && (!step.action || step.action.type === 'unknown')) {
+    const clean = step.label.replace(
+      /^.*?\b(?:pwsh|powershell|cmd)(?:\.exe)?["']?\s+(?:-command|-c|\/c)\s+["']?/i,
+      '',
+    )
+    const first = clean.split(/[;\r\n|]/, 1)[0].trim()
+    const file = first.match(
+      /^(Get-Content|Select-String|Get-ChildItem)\s+(?:-(?:Literal)?Path\s+)?["']?([^"'\s]+)/i,
+    )
+    if (file && !file[2].startsWith('-')) {
+      const [icon, name] = {
+        'get-content': ['file', 'Чтение'],
+        'select-string': ['search', 'Поиск'],
+        'get-childitem': ['folder', 'Просмотр папки'],
+      }[file[1].toLowerCase()]
+      glyph = icon
+      label = name + ' · ' + short(file[2])
+    } else label = first.startsWith('$') ? 'Команда PowerShell' : first || 'Команда'
+    if (failed) label = 'Ошибка · ' + label
+  }
+  const expandable = command || step.output || step.changes?.length
+  const time = step.durationMs > 0 ? '<small>' + elapsed(step.durationMs) + '</small>' : ''
+  const content = I(glyph) + '<span class="clip">' + esc(label.slice(0, 160)) + '</span>' + time
+  const cls = failed ? 'trace-row failed' : 'trace-row'
+  return expandable
+    ? '<details class="' +
+        cls +
+        '" data-step="' +
+        index +
+        '"><summary>' +
+        content +
+        I('chev') +
+        '</summary></details>'
+    : '<div class="' + cls + '">' + content + '</div>'
+}
+$('#content').addEventListener(
+  'toggle',
+  (e) => {
+    const row = e.target
+    if (!row.open || !row.isConnected) return
+    const group = row.closest('.work[data-turn-index]')
+    if (!group) return
+    const list = items.at(Number(group.dataset.turnIndex))?.steps
+    if (!list) return
+    if (row === group) {
+      const trace = group.querySelector('.trace')
+      if (!trace.childElementCount) trace.innerHTML = list.map(traceRow).join('')
+    } else if (row.hasAttribute('data-step') && !row.querySelector('pre')) {
+      const step = list[Number(row.dataset.step)]
+      const detail = document.createElement('pre')
+      detail.tabIndex = 0
+      detail.textContent = [
+        step.kind === 'commandExecution' ? step.label : '',
+        step.changes?.map((c) => c.path).join('\n'),
+        step.output,
+      ]
+        .filter(Boolean)
+        .join('\n\n')
+      row.append(detail)
+    }
+  },
+  true,
+)
 function fileRow(c, i) {
   return btn(
     'code:' + i,
@@ -910,47 +1107,85 @@ function fileRow(c, i) {
     'file',
   )
 }
-function itemHTML(item, i) {
-  if (item.user) return '<div class="mine">' + esc(item.text) + '</div>'
-  const list = item.steps || [],
-    files = list.filter((s) => !['failed', 'declined'].includes(s.status)).flatMap((s) => s.changes || [])
-  const start = changes.length
-  changes.push(...files)
-  const cost = tokens[item.turnId]
+function userMessageHTML(value, files = []) {
+  const attachments = files
+    .map((f) =>
+      f.src ? picture(f.src, f.name, 'thumbnail') : '<span class="file-label">' + esc(f.name) + '</span>',
+    )
+    .join('')
   return (
-    (list.length || item.duration ? trace(list, item.duration) : '') +
+    (attachments ? '<div class="message-files">' + attachments + '</div>' : '') +
+    (value ? '<div class="mine">' + esc(value) + '</div>' : '')
+  )
+}
+const viewer = $('#image-viewer')
+viewer.onclick = () => viewer.close()
+viewer.onclose = () => viewer.querySelector('img').removeAttribute('src')
+$('#content').addEventListener('click', (event) => {
+  const link = event.target.closest('.chat-link')
+  if (link) {
+    event.preventDefault()
+    call('link', link.dataset.url).catch(error)
+    return
+  }
+  const img = event.target.closest('.picture')?.querySelector('img')
+  if (!img) return
+  const full = viewer.querySelector('img')
+  full.src = img.src
+  full.alt = img.alt
+  viewer.showModal()
+})
+document.addEventListener(
+  'error',
+  (event) => {
+    const img = event.target
+    if (img.tagName !== 'IMG') return
+    const button = img.closest('.picture')
+    if (button) {
+      const label = document.createElement('span')
+      label.className = 'file-label'
+      label.textContent = img.alt
+      label.title = 'Изображение недоступно'
+      button.replaceWith(label)
+    }
+  },
+  true,
+)
+function itemHTML(item, i) {
+  if (item.user) return userMessageHTML(item.text, item.images)
+  const list = item.steps || [],
+    files = groupFiles(
+      list.filter((s) => !['failed', 'declined'].includes(s.status)).flatMap((s) => s.changes || []),
+    )
+  const start = changes.length
+  if (files.length) changes.push({ files, order: i })
+  const cost = tokens[item.turnId]
+  const work = list.length || item.duration ? trace(list, item.duration, i) : ''
+  const card = files.length ? changeCard(files, start) : ''
+  if (!item.text?.trim()) return work + card
+  return (
+    work +
     '<div class="reply">' +
-    markdown(item.text || '') +
+    markdown(item.text || '', item.pictures) +
     '</div>' +
-    (files.length
-      ? '<details class="changes" open><summary>' +
-        I('chev') +
-        'Изменено файлов · ' +
-        files.length +
-        gap +
-        counts(files) +
-        '</summary>' +
-        files.map((f, j) => fileRow(f, j + start)).join('') +
-        '</details>'
-      : '') +
+    card +
     '<div class="stats">' +
     icon('copy:' + i, 'copy', 'Копировать ответ') +
     icon('more:' + i, 'more', 'Действия') +
-    (cost ? '<span>Токены · ' + fmt(cost) + '</span>' : '') +
+    '<span data-cost="' +
+    esc(item.turnId || '') +
+    '">' +
+    (cost ? 'Токены · ' + fmt(cost) : '') +
+    '</span>' +
     '</div>'
   )
 }
-function display() {
+function display(rebuildNav = true) {
   changes = []
-  const time = items.find((i) => i.time)?.time
   $('#content').innerHTML =
-    (time
-      ? '<div class="time">' +
-        new Date(time * 1000).toLocaleString('ru-RU', { dateStyle: 'long', timeStyle: 'short' }) +
-        '</div>'
-      : '') +
+    messageDate(items) +
     (items.length
-      ? items.map(itemHTML).join('')
+      ? items.map((item, i) => itemHTML(item, i - items.length)).join('')
       : '<div class="empty">' +
         I('logo') +
         '<h1>С чего начнём?</h1>' +
@@ -959,43 +1194,173 @@ function display() {
         '</div>')
   drawer.hidden = true
   header()
-  nav()
+  if (rebuildNav) nav()
   tools()
   bottom()
 }
+function messageDate(list) {
+  const time = list.find((i) => i.time)?.time
+  return time
+    ? '<div class="time">' +
+        new Date(time * 1000).toLocaleString('ru-RU', { dateStyle: 'long', timeStyle: 'short' }) +
+        '</div>'
+    : ''
+}
+let historyToken
+async function prependHistory(token) {
+  try {
+    const older = await call('earlier', token)
+    if (!older || historyToken !== token) return
+    tokens = older.tokens || {}
+    if (!usageInfo?.live && older.usage) {
+      usageInfo = { ...older.usage, model: currentChat()?.model }
+      usage()
+    }
+    const content = $('#content')
+    for (const node of content.querySelectorAll('[data-cost]')) {
+      const cost = tokens[node.dataset.cost]
+      if (cost) node.textContent = 'Токены · ' + fmt(cost)
+    }
+    for (let end = older.items.length; end > 0; end -= 16) {
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+      if (historyToken !== token) return
+      const chunk = older.items.slice(Math.max(0, end - 16), end)
+      const length = items.length + chunk.length
+      const html = chunk.map((item, i) => itemHTML(item, i - length)).join('')
+      const anchor = content.querySelector(':scope > :not(.time)')
+      const y = anchor?.getBoundingClientRect().top
+      content.querySelector(':scope > .time')?.remove()
+      items.unshift(...chunk)
+      content.insertAdjacentHTML('afterbegin', messageDate(items) + html)
+      if (followBottom) bottom()
+      else if (anchor) chatFeed.scrollTop += anchor.getBoundingClientRect().top - y
+    }
+    if (older.items.length) header()
+  } catch {
+    if (historyToken === token) toast('Не удалось загрузить начало истории')
+  } finally {
+    if (historyToken === token) historyToken = null
+  }
+}
+let followBottom = true
+const chatFeed = $('#feed')
+chatFeed.addEventListener('scroll', () => {
+  followBottom = chatFeed.scrollHeight - chatFeed.scrollTop - chatFeed.clientHeight < 4
+})
+new ResizeObserver(() => {
+  if (followBottom) bottom()
+}).observe($('#content'))
 function bottom() {
+  followBottom = true
   $('#feed').scrollTop = $('#feed').scrollHeight
 }
-async function refresh() {
+async function refresh(render = true) {
   chats = await call('list')
-  nav()
+  if (render) nav()
 }
-async function openChat(key, record = true) {
-  if (running || loading || inactive) return
+let opening = null
+function highlightChat(key) {
+  const selected = $('nav button.active')
+  const target = key ? document.querySelector('nav [data-action="go:' + CSS.escape(key) + '"]') : null
+  if (selected !== target) {
+    selected?.classList.remove('active')
+    target?.classList.add('active')
+  }
+}
+async function openChat(key, record = true, initial = false) {
+  if (running?.starting || running?.steering || (loading && !opening) || inactive) return false
+  if (opening?.key === key || (!initial && key && id === key && !opening)) return false
+  const request = { key }
+  const interrupted = !!opening
+  opening = request
   loading = true
-  tools()
+  highlightChat(key)
+  sync()
+  $('#chat').inert = true
+  chatFeed.setAttribute('aria-busy', 'true')
+  const indicator = setTimeout(() => {
+    if (opening === request) chatFeed.classList.add('waiting')
+  }, 140)
   try {
-    const result = key ? await call('read', key) : { items: [] }
-    drafts.set(id, { text: text.value, files })
+    const pending = jobs.get(key)
+    const result = pending || (key ? await call('recent', key) : { items: [] })
+    if (request !== opening) return false
+    if ((!key || pending) && interrupted) void call('read', null).catch(() => {})
+    if (!result) return false
+    if (running) {
+      running.tokens = tokens
+      running.usage = usageInfo
+    }
+    if (text.value || files.length || attaching) drafts.set(id, { text: text.value, files })
+    else drafts.delete(id)
+    running = pending || null
+    const status = finished.get(key)
+    finished.delete(key)
     id = key
     items = result.items
     tokens = result.tokens || {}
-    usageInfo = result.usage ? { ...result.usage, model: currentChat()?.model } : null
+    usageInfo =
+      pending?.usage ??
+      status?.usage ??
+      (result.usage ? { ...result.usage, model: currentChat()?.model } : null)
     files = drafts.get(id)?.files || []
     text.value = drafts.get(id)?.text || ''
+    drafts.delete(id)
     text.oninput()
     if (record && trail[at] !== id) trail.splice(++at, Infinity, id)
-    mode = 'read'
-    chooseModel(currentChat()?.model || getPref('model', ''))
-    display()
-    text.focus()
-  } finally {
+    if (pending) {
+      model = pending.model
+      effort = pending.effort
+      fast = pending.fast
+      mode = pending.mode
+    } else {
+      chooseModel(status?.model || currentChat()?.model || getPref('model', ''))
+      const saved = getPref('accessMode', 'full')
+      mode = Object.hasOwn(access, saved) ? saved : 'read'
+    }
     loading = false
-    tools()
+    historyToken = result.earlier
+    display(initial || !!status)
+    if (pending) {
+      $('.empty')?.remove()
+      if (pending.mine) $('#content').append(pending.mine)
+      $('#content').append(pending.live)
+      bottom()
+    }
+    if (usageInfo?.live && usageInfo.model === model) showUsage(usageInfo)
+    if (status?.error) error(status.error)
+    if (historyToken) void prependHistory(historyToken)
+    if (!initial && !reduceMotion.matches) {
+      chatFeed.getAnimations().forEach((a) => a.cancel())
+      chatFeed.animate(
+        [
+          { opacity: 0.55, transform: 'translateY(4px)' },
+          { opacity: 1, transform: 'none' },
+        ],
+        { duration: 155, easing: ease },
+      )
+    }
+    return true
+  } catch (e) {
+    if (opening === request) throw e
+    return false
+  } finally {
+    clearTimeout(indicator)
+    if (opening === request) {
+      opening = null
+      loading = false
+      highlightChat(id)
+      chatFeed.classList.remove('waiting')
+      chatFeed.removeAttribute('aria-busy')
+      $('#chat').inert = false
+      sync()
+      text.focus({ preventScroll: true })
+    }
   }
 }
 
 function hide() {
+  if (ratingDetails.matches(':popover-open')) ratingDetails.hidePopover()
   if (reasoning.matches(':popover-open')) reasoning.hidePopover()
   if (accessMenu.matches(':popover-open')) accessMenu.hidePopover()
   pop.hidden = true
@@ -1022,55 +1387,217 @@ function menu(b, html) {
 function opts(b, pairs) {
   menu(b, pairs.map(([k, t]) => btn(k, t)).join(''))
 }
-function inspect(i) {
+function groupFiles(patches) {
+  const files = new Map()
+  for (const patch of patches) {
+    const key = patch.path.replaceAll('\\', '/').toLowerCase()
+    if (!files.has(key)) files.set(key, { path: patch.path, patches: [] })
+    files.get(key).patches.push(patch)
+  }
+  return [...files.values()]
+}
+function changeCard(files, index) {
+  const rows = files.map((file, j) => fileRow(file, index + ':' + j))
+  const more =
+    rows.length > 3
+      ? '<details class="more-files"><summary>Ещё ' +
+        (rows.length - 3) +
+        I('down') +
+        '</summary>' +
+        rows.slice(3).join('') +
+        '</details>'
+      : ''
+  return (
+    '<section class="changes"><div class="change-summary">' +
+    I('file') +
+    '<div><strong>Изменено файлов · ' +
+    files.length +
+    '</strong><div>' +
+    counts(files) +
+    '</div></div>' +
+    gap +
+    btn('code:' + index, 'Просмотреть изменения', 'review-open') +
+    '</div>' +
+    rows.slice(0, 3).join('') +
+    more +
+    '</section>'
+  )
+}
+function patchRows(patch) {
+  let left = 1,
+    right = 1,
+    html = ''
+  let removed = [],
+    added = []
+  function cell(num, value, kind = '') {
+    if (value === undefined) return '<div class="blank"></div>'
+    return '<div class="' + kind + '"><i>' + num + '</i>' + esc(value) + '</div>'
+  }
+  function flush() {
+    for (let j = 0; j < Math.max(removed.length, added.length); j++) {
+      html += cell(j < removed.length ? left++ : '', removed[j], 'removed')
+      html += cell(j < added.length ? right++ : '', added[j], 'added')
+    }
+    removed = []
+    added = []
+  }
+  const lines = (patch.diff || '').replace(/\r?\n$/, '').split(/\r?\n/)
+  if (patch.kind?.type === 'add') added = lines
+  else if (patch.kind?.type === 'delete') removed = lines
+  else {
+    let inHunk = false
+    for (const line of lines) {
+      const match = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line)
+      if (match) {
+        flush()
+        inHunk = true
+        left = +match[1]
+        right = +match[2]
+        html += '<div class="hunk">' + esc(line) + '</div>'
+      } else if (!inHunk && /^(--- |\+\+\+ |diff |index )/.test(line)) continue
+      else if (line.startsWith('-')) removed.push(line.slice(1))
+      else if (line.startsWith('+')) added.push(line.slice(1))
+      else if (line.startsWith(' ')) {
+        flush()
+        html += cell(left++, line.slice(1)) + cell(right++, line.slice(1))
+      }
+    }
+  }
+  flush()
+  return patch.diff && html ? html : '<div class="hunk">Нет текстовых изменений</div>'
+}
+function review(index, target, all = false) {
+  if (!changes.length) return
+  const sorted = [...changes].sort((a, b) => a.order - b.order)
+  const turn = changes[index] || sorted.at(-1)
+  const files = all ? groupFiles(sorted.flatMap((t) => t.files.flatMap((f) => f.patches))) : turn.files
   drawer.hidden = false
+  drawer.classList.add('review')
   drawer.innerHTML =
-    '<header>' +
-    (i != null ? 'Изменения' : 'Сведения о чате') +
+    '<div class="splitter"></div><header>Изменения' +
     gap +
     icon('close', 'close', 'Закрыть') +
-    '</header>'
-  if (i == null)
-    drawer.innerHTML +=
-      '<p>' +
-      esc(currentChat()?.title || 'Новый чат') +
-      '</p><p>' +
-      esc(model || 'Авто') +
-      ' · ' +
-      esc(levels[effort] || effort) +
-      '<br>' +
-      access[mode] +
-      '</p><p>' +
-      esc(currentChat()?.cwd || folder || 'Папка Vesta') +
-      '</p>'
-  changes.forEach((f, j) => {
-    drawer.insertAdjacentHTML(
-      'beforeend',
-      fileRow(f, j) +
-        (j === i
-          ? '<p>' +
-            esc(f.path) +
-            '</p><pre>' +
-            (f.diff || 'Нет текста изменений')
-              .split('\n')
-              .map(
-                (l) =>
-                  '<span class="' +
-                  (l.startsWith('+') ? 'plus' : l.startsWith('-') ? 'minus' : '') +
-                  '">' +
-                  esc(l) +
-                  '</span>',
-              )
-              .join('\n') +
-            '</pre>'
-          : ''),
-    )
-  })
-  if (i != null) drawer.querySelectorAll('.file')[i]?.scrollIntoView({ block: 'nearest' })
+    '</header><div class="review-bar"><select aria-label="Период изменений"><option>' +
+    (turn === sorted.at(-1) ? 'Последний ход' : 'Выбранный ход') +
+    '</option><option>Весь чат</option></select>' +
+    counts(files) +
+    '</div><div class="review-list">' +
+    files
+      .map(
+        (file, j) =>
+          '<details class="review-file"' +
+          (target == null || j === target ? ' open' : '') +
+          '><summary>' +
+          I('chev') +
+          '<span class="clip" title="' +
+          esc(file.path) +
+          '">' +
+          esc(file.path.replaceAll('\\', '/').split('/').slice(-2).join('/')) +
+          '</span>' +
+          gap +
+          counts([file]) +
+          '</summary><div class="patch-grid">' +
+          file.patches
+            .map(
+              (patch, n) =>
+                (file.patches.length > 1 ? '<div class="hunk">Правка ' + (n + 1) + '</div>' : '') +
+                patchRows(patch),
+            )
+            .join('') +
+          '</div></details>',
+      )
+      .join('') +
+    '</div>'
+  const scope = drawer.querySelector('select')
+  scope.selectedIndex = Number(all)
+  scope.onchange = () => review(index, null, scope.selectedIndex === 1)
+  const grip = drawer.querySelector('.splitter')
+  grip.onpointerdown = (e) => grip.setPointerCapture(e.pointerId)
+  grip.onpointermove = (e) => {
+    if (!grip.hasPointerCapture(e.pointerId)) return
+    const box = $('#center').getBoundingClientRect()
+    drawer.style.setProperty('--review-width', ((box.right - e.clientX) / box.width) * 100 + '%')
+  }
+  if (target != null) drawer.querySelectorAll('.review-file')[target]?.scrollIntoView({ block: 'start' })
 }
+function inspect() {
+  drawer.classList.remove('review')
+  drawer.hidden = false
+  drawer.innerHTML = '<header>' + 'Сведения о чате' + gap + icon('close', 'close', 'Закрыть') + '</header>'
+  drawer.innerHTML +=
+    '<p>' +
+    esc(currentChat()?.title || 'Новый чат') +
+    '</p><p>' +
+    esc(model || 'Авто') +
+    ' · ' +
+    esc(levels[effort] || effort) +
+    '<br>' +
+    access[mode] +
+    '</p><p>' +
+    esc(currentChat()?.cwd || folder || 'Папка Vesta') +
+    '</p>'
+  if (changes.length) drawer.innerHTML += btn('diff', 'Просмотреть изменения')
+}
+const writer = $('#writer')
+writer.onclose = () =>
+  call('writerChoice', { token: writer.dataset.token, choice: writer.returnValue || 'cancel' })
+let attaching = false
+async function addPhotos(list) {
+  if (loading || inactive || attaching) return toast('Дождись завершения текущей операции')
+  const target = files
+  attaching = true
+  sync()
+  try {
+    for (const file of list) {
+      if (file.size > 20 * 1024 * 1024) throw Error('Максимальный размер изображения — 20 МБ')
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      const attachment = await call('imageAttachment', { name: file.name, bytes })
+      target.push(attachment)
+      if (files === target) fileList()
+    }
+    if (files === target) text.focus()
+  } finally {
+    attaching = false
+    sync()
+  }
+}
+document.addEventListener('paste', (event) => {
+  if ($('main').hidden || document.querySelector('dialog[open]') || event.target.closest('input')) return
+  const photos = [...event.clipboardData.files].filter((file) => file.type.startsWith('image/'))
+  if (!photos.length) return
+  event.preventDefault()
+  addPhotos(photos).catch(error)
+})
+const chatArea = $('#chat')
+document.addEventListener('dragover', (event) => {
+  if (!event.dataTransfer.types.includes('Files')) return
+  event.preventDefault()
+  chatArea.classList.toggle('dropping', chatArea.contains(event.target) && !loading)
+})
+chatArea.addEventListener('dragleave', (event) => {
+  if (!chatArea.contains(event.relatedTarget)) chatArea.classList.remove('dropping')
+})
+document.addEventListener('drop', (event) => {
+  event.preventDefault()
+  chatArea.classList.remove('dropping')
+  if (!chatArea.contains(event.target) || document.querySelector('dialog[open]')) return
+  const photos = [...event.dataTransfer.files].filter((file) => file.type.startsWith('image/'))
+  if (!photos.length) return toast('Перетащи изображение в формате PNG, JPEG или WebP')
+  addPhotos(photos).catch(error)
+})
 function fileList() {
+  updateSend()
   $('#attachments').innerHTML = files
-    .map((f, i) => btn('remove:' + i, I('file') + '<span class="clip">' + esc(f.name) + '</span>' + I('x')))
+    .map((f, i) =>
+      btn(
+        'remove:' + i,
+        (f.src ? '<img class="draft-image" src="' + esc(f.src) + '" alt="">' : I('file')) +
+          '<span class="clip">' +
+          esc(f.name) +
+          '</span>' +
+          I('x'),
+      ),
+    )
     .join('')
 }
 function showLimits(b) {
@@ -1138,23 +1665,11 @@ async function act(k, b) {
   const pos = k.indexOf(':'),
     a = pos < 0 ? k : k.slice(0, pos),
     v = pos < 0 ? '' : k.slice(pos + 1)
+  if (jobs.size && ['profile', 'switch', 'logout', 'add'].includes(a))
+    return toast('Сначала дождись завершения задач во всех чатах')
+  if (opening && (a === 'go' || a === 'new')) return openChat(a === 'go' ? v : null)
   if (
-    [
-      'new',
-      'go',
-      'back',
-      'forward',
-      'folder',
-      'profile',
-      'switch',
-      'logout',
-      'attach',
-      'add',
-      'remove',
-      'mode',
-      'model',
-      'extended',
-    ].includes(a) &&
+    ['fork', 'folder', 'profile', 'switch', 'logout', 'add', 'mode', 'model', 'extended'].includes(a) &&
     (running || loading)
   )
     return toast('Дождись завершения текущей операции')
@@ -1165,8 +1680,7 @@ async function act(k, b) {
     case 'forward': {
       const next = at + (a === 'back' ? -1 : 1)
       if (next >= 0 && next < trail.length) {
-        await openChat(trail[next], false)
-        at = next
+        if (await openChat(trail[next], false)) at = next
         sync()
       }
       break
@@ -1193,7 +1707,8 @@ async function act(k, b) {
     case 'sort':
       return opts(b, [
         ['group', simple ? 'По проектам' : 'Единый список'],
-        ['reverse', reverse ? 'Сначала новые' : 'Сначала старые'],
+        ['order:newest', 'Сначала новые' + gap + (oldestFirst ? '' : I('check'))],
+        ['order:oldest', 'Сначала старые' + gap + (oldestFirst ? I('check') : '')],
       ])
     case 'settings':
       return opts(b, [
@@ -1211,9 +1726,9 @@ async function act(k, b) {
       pref('simple', simple)
       nav()
       break
-    case 'reverse':
-      reverse = !reverse
-      pref('reverse', reverse)
+    case 'order':
+      oldestFirst = v === 'oldest'
+      pref('chatOrder', v)
       nav()
       break
     case 'width':
@@ -1221,10 +1736,28 @@ async function act(k, b) {
       pref('wide', wide)
       sync()
       break
+    case 'fork': {
+      if (!id) return toast('Сначала открой чат')
+      loading = true
+      tools()
+      let next
+      try {
+        next = await call('fork', id)
+        await refresh()
+      } finally {
+        loading = false
+        tools()
+      }
+      if (await openChat(next)) toast('Создана новая ветка')
+      return
+    }
     case 'options':
       return opts(b, [
         ...(id
-          ? [['pin', pinned.has(id) ? 'Открепить чат' : 'Закрепить чат']]
+          ? [
+              ['fork', 'Создать ветку'],
+              ['pin', pinned.has(id) ? 'Открепить чат' : 'Закрепить чат'],
+            ]
           : [
               ['folder', 'Выбрать папку'],
               ['resetFolder', 'Папка Vesta'],
@@ -1233,7 +1766,7 @@ async function act(k, b) {
         ['width', 'Изменить ширину чата'],
       ])
     case 'folder':
-      folder = await call('folder')
+      folder = (await call('folder')) ?? folder
       header()
       break
     case 'resetFolder':
@@ -1241,7 +1774,7 @@ async function act(k, b) {
       header()
       break
     case 'copy':
-      await navigator.clipboard.writeText(items[+v].text)
+      await navigator.clipboard.writeText(items.at(+v).text)
       toast('Ответ скопирован')
       break
     case 'more':
@@ -1252,8 +1785,9 @@ async function act(k, b) {
       ])
     case 'quote':
       text.value +=
-        items[+v].text
-          .split('\n')
+        items
+          .at(+v)
+          .text.split('\n')
           .map((l) => '> ' + l)
           .join('\n') + '\n'
       text.oninput()
@@ -1266,8 +1800,10 @@ async function act(k, b) {
       drawer.hidden = true
       break
     case 'code':
+      review(...v.split(':').map(Number))
+      break
     case 'diff':
-      inspect(+(v || 0))
+      review(undefined, null, true)
       break
     case 'profile':
       return accounts(b)
@@ -1275,6 +1811,17 @@ async function act(k, b) {
       return call('manageUsage')
     case 'limits':
       return showLimits(b)
+    case 'auto':
+      autoCompact = Number(v)
+      pref('autoCompact', autoCompact)
+      usage()
+      return toast(
+        autoCompact ? 'Автосжатие при ' + v + '% со следующего запроса' : 'Автосжатие по настройкам Codex',
+      )
+    case 'compact':
+      return compactNow()
+    case 'compression':
+      return compressionMenu()
     case 'context':
       fullContext = !fullContext
       pref('fullContext', fullContext)
@@ -1283,6 +1830,7 @@ async function act(k, b) {
     case 'mode':
       if (!Object.hasOwn(access, v)) return
       mode = v
+      pref('accessMode', mode)
       tools()
       $('#mode').focus({ preventScroll: true })
       break
@@ -1304,20 +1852,36 @@ async function act(k, b) {
       fileList()
       break
     case 'remove':
-      files.splice(+v, 1)
+      const [removed] = files.splice(+v, 1)
+      if (removed) await call('discardAttachment', removed.id)
       fileList()
       break
+    case 'stop': {
+      const task = running
+      if (!task?.turn || task.stopping || task.starting) return
+      task.stopping = true
+      updateSend()
+      try {
+        await call('stop', { threadId: task.key, expectedTurnId: task.turn })
+      } catch (e) {
+        task.stopping = false
+        if (running === task) updateSend()
+        if (!task.done) throw e
+      }
+      break
+    }
     case 'send':
       return send()
   }
 }
 function command(key) {
-  if (!$('#tools').hidden && !manager.open && !$('#auth').open) {
+  if (!$('#tools').hidden && !document.querySelector('dialog[open]')) {
     hide()
     return act(key, $('#panel'))
   }
 }
 document.addEventListener('click', (e) => {
+  if (commands.contains(e.target) || ratingDetails.contains(e.target)) return
   if (e.target.closest('#reasoning') && !e.target.closest('#pick-model')) return
   if (e.target.closest('#mode,#model[popovertarget]')) {
     pop.hidden = true
@@ -1331,20 +1895,420 @@ document.addEventListener('click', (e) => {
   if (b) act(b.dataset.action, { getBoundingClientRect: () => r })
 })
 document.addEventListener('keydown', (e) => {
-  if (accessMenu.matches(':popover-open') || reasoning.matches(':popover-open')) return
+  if (
+    notice.open ||
+    writer.open ||
+    viewer.open ||
+    switchView.open ||
+    pop.querySelector(':popover-open') ||
+    ratingDetails.matches(':popover-open') ||
+    accessMenu.matches(':popover-open') ||
+    reasoning.matches(':popover-open')
+  )
+    return
   if (e.key === 'Escape' && !manager.open) {
     hide()
     drawer.hidden = true
   }
 })
+let autoCompact = getPref('autoCompact', 0)
+const commands = $('#commands')
+const shortcuts = [
+  ['compact', 'Сжать контекст сейчас'],
+  ['auto', 'Настроить автосжатие'],
+  ['model', 'Выбрать модель'],
+  ['limits', 'Показать лимиты'],
+  ['new', 'Новый чат'],
+  ['fork', 'Создать ветку'],
+  ['search', 'Найти чат'],
+  ['attach', 'Прикрепить файл'],
+]
+let commandIndex = 0
+function commandList() {
+  const match = /^\/([a-z]*)$/i.exec(text.value)
+  const list =
+    match && !running && !loading ? shortcuts.filter(([key]) => key.startsWith(match[1].toLowerCase())) : []
+  commands.hidden = !list.length
+  commandIndex = 0
+  commands.innerHTML = list
+    .map(
+      ([key, label], i) =>
+        '<button role="option" aria-selected="' +
+        (i === 0) +
+        '" data-shortcut="' +
+        key +
+        '"><b>/' +
+        key +
+        '</b><span>' +
+        label +
+        '</span></button>',
+    )
+    .join('')
+}
+commands.onmousedown = (e) => e.preventDefault()
+commands.onclick = (e) => {
+  e.stopPropagation()
+  const key = e.target.closest('button')?.dataset.shortcut
+  if (key) runShortcut(key)
+}
+document.addEventListener('pointerdown', (e) => {
+  if (!commands.contains(e.target) && e.target !== text) commands.hidden = true
+})
+text.onfocus = commandList
+function compressionMenu() {
+  const trigger = $('.ctx')
+  menu(
+    trigger,
+    '<div class="compression">' +
+      btn('compact', 'Сжать контекст сейчас') +
+      '<small>Автосжатие со следующего запроса</small>' +
+      [0, 80, 90]
+        .map((n) =>
+          btn(
+            'auto:' + n,
+            (n ? 'При заполнении на ' + n + '%' : 'По настройкам Codex') +
+              gap +
+              (autoCompact === n ? I('check') : ''),
+          ),
+        )
+        .join('') +
+      '</div>',
+  )
+  pop.querySelector('[data-action="compact"]').disabled = !id || running || loading
+  const m = models.find((x) => x.model === model)
+  const windowSize = choice(m).enabled ? m?.extended : m?.window
+  if (!windowSize)
+    for (const button of pop.querySelectorAll('[data-action^="auto:"]:not([data-action="auto:0"])')) {
+      button.disabled = true
+      button.title = 'Codex не сообщил размер контекста'
+    }
+}
+async function runShortcut(key) {
+  if (loading || running || inactive) return
+  if (text.value.trim().startsWith('/')) {
+    text.value = ''
+    text.oninput()
+  }
+  commands.hidden = true
+  hide()
+  if (key === 'compact') return compactNow()
+  if (key === 'auto') return compressionMenu()
+  if (key === 'model') return modelMenu($('#model'))
+  if (key === 'limits') return showLimits($('button.quota'))
+  return act(key)
+}
+async function compactNow() {
+  if (!id || !items.length) return toast('Для сжатия нужен чат с сообщениями')
+  if (usageInfo) usageInfo.live = false
+  if (running || loading || inactive) return
+  const job = startTimeline(null, true)
+  tools()
+  $('#content').append(job.live)
+  bottom()
+  try {
+    const ok = await call('compact', {
+      runId: job.runId,
+      id,
+      model,
+      extended: choice(models.find((m) => m.model === model)).enabled,
+      autoCompact,
+    })
+    if (ok) return taskStarted(job, id)
+  } catch (e) {
+    error(e)
+  }
+  job.live.remove()
+  running = null
+  tools()
+}
 text.oninput = () => {
+  updateSend()
   text.style.height = 'auto'
   text.style.height = Math.min(text.scrollHeight, 160) + 'px'
+  commandList()
 }
 text.onkeydown = (e) => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+  if (e.isComposing) return
+  if (!commands.hidden) {
+    const rows = commands.children
+    if (e.key === 'Escape') {
+      commands.hidden = true
+      e.preventDefault()
+      return
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      rows[commandIndex].setAttribute('aria-selected', 'false')
+      commandIndex = (commandIndex + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length
+      rows[commandIndex].setAttribute('aria-selected', 'true')
+      rows[commandIndex].scrollIntoView({ block: 'nearest' })
+      return
+    }
+    if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+      e.preventDefault()
+      if (e.key === 'Tab') {
+        text.value = '/' + rows[commandIndex].dataset.shortcut
+        text.oninput()
+        return
+      }
+      if (text.value === '/' && commandIndex === 0) return
+      return runShortcut(rows[commandIndex].dataset.shortcut)
+    }
+  }
+  if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault()
-    if (!running) send()
+    send().catch(error)
+  }
+}
+function describeStep(data, failed) {
+  const paths = data.changes?.map((change) => short(change.path)).join(', ')
+  let [glyph, label] = {
+    commandExecution: ['terminal', data.done ? 'Команда выполнена' : 'Выполняю команду'],
+    fileChange: ['new', (data.done ? 'Изменены файлы' : 'Изменяю файлы') + (paths ? ' · ' + paths : '')],
+    webSearch: ['search', data.label],
+    imageView: ['photo', data.done ? 'Просмотрено изображение' : 'Просматриваю изображение'],
+    plan: ['file', 'План работы'],
+    contextCompaction: ['layers', data.done ? 'Контекст сжат' : 'Сжимаю контекст'],
+  }[data.kind] || ['code', data.label]
+  const action = data.action
+  if (action?.type === 'read') {
+    glyph = 'file'
+    label = (data.done ? 'Прочитан файл · ' : 'Читаю файл · ') + action.name
+  } else if (action?.type === 'search') {
+    glyph = 'search'
+    label = 'Поиск в файлах' + (action.query ? ' · ' + action.query : '')
+  } else if (action?.type === 'listFiles') {
+    glyph = 'folder'
+    label = 'Просмотр папки' + (action.path ? ' · ' + short(action.path) : '')
+  }
+  const pics = data.pictures || []
+  if (pics.length) {
+    glyph = 'photo'
+    const forms = { one: 'изображение', few: 'изображения', many: 'изображений' }
+    label = 'Просмотрено ' + pics.length + ' ' + forms[new Intl.PluralRules('ru').select(pics.length)]
+  }
+  if (failed) label = 'Ошибка · ' + (data.kind === 'commandExecution' ? 'Команда не выполнена' : data.label)
+  return { glyph, label, pics }
+}
+function startTimeline(mine = null, compacting = false) {
+  const live = document.createElement('div')
+  live.className = 'timeline'
+  live.innerHTML = '<div class="liveTrace" role="status"></div>'
+  const steps = new Map()
+  const messageBodies = new Map()
+  let streamBody = null
+  const job = {
+    key: id,
+    runId: crypto.randomUUID(),
+    starting: true,
+    turn: null,
+    compacting,
+    live,
+    mine,
+    model,
+    effort,
+    fast,
+    mode,
+    usage: usageInfo,
+    items,
+    tokens,
+    receive,
+    addLive,
+    flushText,
+  }
+  let deltaBuffer = '',
+    deltaFrame = 0
+  function flushText() {
+    cancelAnimationFrame(deltaFrame)
+    deltaFrame = 0
+    if (!deltaBuffer) return
+    const visible = running === job && live.isConnected
+    const pin = visible && chatFeed.scrollHeight - chatFeed.scrollTop - chatFeed.clientHeight < 80
+    const body = streamBody
+    if (!body) return
+    const span = document.createElement('span')
+    span.textContent = deltaBuffer
+    deltaBuffer = ''
+    body.append(span)
+    if (visible && !reduceMotion.matches)
+      span
+        .animate([{ opacity: 0.12 }, { opacity: 1 }], { duration: 205, easing: 'ease-out' })
+        .finished.then(() => {
+          if (span.previousSibling?.nodeType === Node.TEXT_NODE) {
+            span.previousSibling.appendData(span.textContent)
+            span.remove()
+          } else span.replaceWith(span.textContent)
+        })
+        .catch(() => {})
+    else span.replaceWith(span.textContent)
+    if (pin) bottom()
+  }
+
+  running = job
+  updateProgress()
+  return job
+
+  function updateProgress() {
+    const busyTool = [...steps.values()].some((step) => !step.done)
+    const status = live.querySelector('.liveTrace')
+    status.textContent = job.compacting ? 'Сжимаем контекст…' : busyTool || streamBody ? '' : 'Думаю…'
+  }
+  function addLive(node) {
+    const visible = running === job && live.isConnected
+    const pin = visible && followBottom
+    live.lastElementChild.before(node)
+    if (visible && !reduceMotion.matches && node.matches('details')) reveal(node, 0, 'translateY(3px)')
+    if (pin) bottom()
+  }
+  function messageBody(key) {
+    if (!messageBodies.has(key)) {
+      const body = document.createElement('div')
+      body.className = 'liveText incoming'
+      messageBodies.set(key, body)
+      addLive(body)
+    }
+    return messageBodies.get(key)
+  }
+  function receive(type, data) {
+    const visible = running === job
+    if (type === 'turnReady') {
+      job.turn = data
+      if (visible) updateSend()
+    } else if (type === 'usage') {
+      job.usage = { ...data, model: job.model, live: true }
+      if (visible && !job.starting) showUsage(job.usage)
+    } else if (type === 'step') renderStep(data)
+    else if (type === 'commandOutput') {
+      const step = steps.get(data.id)
+      if (step && !step.done && step.output.length < 20000) {
+        step.output += data.text.slice(0, 20000 - step.output.length)
+        const pre = step.row.querySelector('pre')
+        if (pre) pre.textContent = step.label + '\n\n' + step.output
+      }
+    } else if (type === 'compaction') {
+      job.compacting = data
+      updateProgress()
+      if (visible) {
+        updateSend()
+        usage()
+        if (!data) toast('Контекст сжат')
+      }
+    } else if (type === 'delta') {
+      const body = messageBody(data.id)
+      if (streamBody !== body) {
+        flushText()
+        streamBody = body
+        updateProgress()
+      }
+      deltaBuffer += data.text
+      if (!deltaFrame) deltaFrame = requestAnimationFrame(flushText)
+    } else if (type === 'messageEnd') {
+      flushText()
+      if (data.text) {
+        const body = messageBody(data.id)
+        body.classList.replace('liveText', 'reply')
+        body.innerHTML = markdown(data.text)
+      }
+      streamBody = null
+      updateProgress()
+    } else if (type === 'done') {
+      flushText()
+      job.turn = null
+      job.done = true
+      job.interrupted = data.interrupted
+      job.error = data.error
+      if (!job.starting) return finishTask(job)
+    }
+  }
+  function renderStep(data) {
+    flushText()
+    const prior = steps.get(data.id)
+    const row = prior?.row || document.createElement('details')
+    row.className = 'liveStep'
+    row.classList.toggle('pending', !data.done)
+    const failed = ['failed', 'declined'].includes(data.status)
+    row.classList.toggle('failed', failed)
+    const { glyph, label, pics } = describeStep(data, failed)
+    const output = data.output || prior?.output || ''
+    const command = data.kind === 'commandExecution' ? data.label : ''
+    const detail = [command, output].filter(Boolean).join('\n\n')
+    const expandable = detail || pics.length
+    row.innerHTML =
+      '<summary>' +
+      I(glyph) +
+      '<span class="clip">' +
+      esc(label) +
+      '</span>' +
+      (expandable ? I('chev') : '') +
+      '</summary>' +
+      (detail ? '<pre>' + esc(detail) + '</pre>' : '') +
+      (pics.length
+        ? '<div class="stepPictures">' +
+          pics.map((src) => picture(src, 'Изображение', 'thumbnail')).join('') +
+          '</div>'
+        : '')
+    if (pics.length && !prior?.pictures?.length) row.open = true
+    steps.set(data.id, { ...data, row, output })
+    if (!prior) addLive(row)
+    updateProgress()
+  }
+}
+function updateSend() {
+  const sendButton = $('#send')
+  if (!sendButton) return
+  const hasDraft = !!text.value.trim() || files.length > 0
+  sendButton.hidden = running && !hasDraft
+  sendButton.disabled =
+    loading ||
+    inactive ||
+    attaching ||
+    !!running?.steering ||
+    (running && (!running.turn || running.compacting || running.starting || running.stopping))
+  const stop = $('#stop')
+  if (stop) stop.disabled = !running?.turn || running.starting || running.stopping
+  text.placeholder = running && !running.compacting ? 'Уточни задачу…' : 'Напиши сообщение…'
+}
+async function steer() {
+  const value = text.value.trim()
+  const job = running
+  if (
+    !job?.turn ||
+    job.compacting ||
+    job.starting ||
+    job.steering ||
+    job.stopping ||
+    (!value && !files.length)
+  )
+    return
+  const selected = files
+  files = []
+  text.value = ''
+  text.oninput()
+  fileList()
+  job.steering = call('steer', {
+    threadId: id,
+    expectedTurnId: job.turn,
+    text: value,
+    files: selected.map((f) => f.id),
+  })
+  sync()
+  try {
+    await job.steering
+    job.flushText()
+    const bubble = document.createElement('div')
+    bubble.className = 'outgoing'
+    bubble.innerHTML = userMessageHTML(value, selected)
+    job.addLive(bubble)
+    bottom()
+  } catch (e) {
+    text.value = [value, text.value].filter(Boolean).join('\n')
+    files = [...selected, ...files]
+    text.oninput()
+    fileList()
+    error(e)
+  } finally {
+    job.steering = null
+    sync()
   }
 }
 function renderAvatar(me, holder = $('#profile .avatar')) {
@@ -1375,35 +2339,15 @@ function drawAccount(button, x, status) {
   avatar.dataset.initials = initialsFor(label)
   renderAvatar(x, avatar)
   button.querySelector('b').textContent = label
-  const bars = button.querySelector('.account-bars')
+  const badge = button.querySelector('.quota')
   const list = windows(Date.now(), quota.get(x.id) ?? null)
-  button.title = [
-    x.email,
-    x.plan,
-    ...list.map(
-      (w) =>
-        w.label +
-        ' · ' +
-        (w.minutes === 0 ? 'обновляется' : w.left + '% осталось' + (w.date ? ' · сброс ' + w.date : '')),
-    ),
-  ]
-    .filter(Boolean)
-    .join('\n')
-  bars.replaceChildren()
-  if (status || !list.length) {
-    bars.textContent =
-      status === 'login' ? 'Нужен вход' : status === 'unavailable' ? 'Нет данных' : 'Проверяю…'
-    return
+  paintRing(badge, list)
+  if (!list.length) {
+    badge.querySelector('span').textContent = status === 'login' ? '!' : status ? '—' : '…'
+    badge.title = status === 'login' ? 'Нужен вход' : status ? 'Нет данных' : 'Проверяю…'
+    badge.setAttribute('aria-label', badge.title)
   }
-  for (const w of list.sort((a, b) => a.duration - b.duration)) {
-    const bar = document.createElement('span')
-    bar.dataset.tone = w.tone
-    const period =
-      w.duration === 10080 ? '7д' : w.duration === 300 ? '5ч' : w.duration ? w.duration + 'м' : ''
-    bar.innerHTML = esc(period) + ' <strong>' + (w.minutes === 0 ? '…' : w.left + '%') + '</strong><i></i>'
-    bar.style.setProperty('--left', (w.minutes === 0 ? 0 : w.left) + '%')
-    bars.append(bar)
-  }
+  button.title = [x.email, x.plan, badge.title].filter(Boolean).join('\n')
 }
 async function loadAccount(button, x) {
   const stamp = quotaTimes.get(x.id)
@@ -1450,7 +2394,9 @@ function accounts(anchor) {
     button.className = 'account-row' + (selected ? ' selected' : '')
     button.dataset.profile = x.id
     button.innerHTML =
-      '<span class="avatar"></span><b class="clip"></b><span class="account-bars"></span>' +
+      '<span class="avatar"></span><b class="clip"></b><span class="quota">' +
+      ringFace +
+      '</span>' +
       (selected ? I('check') : '<span></span>')
     drawAccount(button, x)
     checks.push([button, x])
@@ -1544,13 +2490,52 @@ function drawCard(card, x, status) {
     loginNeeded ? 'login' : status,
   )
 }
+const switchView = $('#account-switch')
+const switchStatus = $('#switch-status')
+switchView.oncancel = (event) => event.preventDefault()
+switchView.querySelector('.switch-done').innerHTML = I('check')
+function showSwitchTarget(x) {
+  const name = x.name || x.email?.split('@')[0] || 'Codex CLI'
+  $('#switch-name').textContent = name
+  const avatar = switchView.querySelector('.avatar')
+  avatar.dataset.initials = initialsFor(name)
+  renderAvatar(x, avatar)
+}
 async function selectAccount(x) {
+  if (switchView.open || (x.id === active && !inactive)) return
+  if (jobs.size || running || loading) throw Error('Сначала дождись завершения задач во всех чатах')
+  showSwitchTarget(x)
+  switchStatus.textContent = 'Переключаем аккаунт…'
+  switchView.className = ''
+  switchView.showModal()
+  let reconnect = false
+  let switched = false
   try {
-    await enter(await call('switch', x.id))
+    const data = await call('switch', x.id)
+    switched = true
+    const next = data.profiles.find((p) => p.id === data.active)
+    if (next && (next.name !== x.name || next.avatar !== x.avatar || next.email !== x.email))
+      showSwitchTarget(next)
+    switchStatus.textContent = 'Загружаем чаты…'
+    await enter(data)
+    if (inactive) return
+    if (!reduceMotion.matches) {
+      switchStatus.textContent = 'Аккаунт выбран'
+      switchView.classList.add('complete')
+      await waitForMotion(switchView.querySelector('.switch-done').getAnimations(), 260)
+    }
   } catch (e) {
-    if (x.id !== 'system' && e.message.includes('повторный')) return login(x.id)
-    throw e
+    if (!switched && x.id !== 'system' && e.message.includes('повторный')) reconnect = true
+    else throw e
+  } finally {
+    if (!reduceMotion.matches) {
+      switchView.classList.add('leaving')
+      await waitForMotion(switchView.getAnimations(), 220)
+    }
+    switchView.close()
+    if (switched && !inactive) text.focus()
   }
+  if (reconnect) return login(x.id)
 }
 function checkAccounts(list, checks) {
   const check = async () => {
@@ -1633,16 +2618,17 @@ function manageAccounts() {
           selected &&
           (text.value.trim() || [...drafts.values()].some((d) => d.text || d.files.length) || files.length)
         if (
-          !confirm(
-            (selected ? 'Выйти из аккаунта ' : 'Убрать из Vesta аккаунт ') +
-              x.email +
-              '?' +
+          !(await ask(
+            selected ? 'Выйти из аккаунта?' : 'Удалить аккаунт из Vesta?',
+            x.email +
               (x.id === 'system'
-                ? ' Вход в системный Codex CLI сохранится.'
-                : ' Сеанс этого профиля завершится.') +
+                ? ' · Вход в системный Codex CLI сохранится.'
+                : ' · Сеанс этого профиля завершится.') +
               ' История чатов сохранится.' +
               (unsaved ? ' Черновики будут потеряны.' : ''),
-          )
+            selected ? 'Выйти' : 'Удалить',
+            true,
+          ))
         )
           return
         if (selected) return call('logout')
@@ -1663,17 +2649,19 @@ function manageAccounts() {
   const actions = $('#account-actions')
   actions.replaceChildren()
   managerAction(actions, '＋  Добавить аккаунт', () => login(), 'add-account')
-  if (systemAvailable)
-    managerAction(actions, 'Аккаунт Codex CLI', async () => enter(await call('switch', 'system')))
+  if (systemAvailable) managerAction(actions, 'Аккаунт Codex CLI', () => selectAccount({ id: 'system' }))
   if (!manager.open) manager.showModal()
   checkAccounts(cards, checks)
 }
 
 let systemAvailable = false
 async function enter(data) {
+  const switching = switchView.open && !inactive
+  const previous = currentChat()
   closeManager()
   $('#auth').close()
   profiles = data.profiles
+  if (active !== data.active) finished.clear()
   active = data.active
   inactive = !!data.inactive
   systemAvailable = data.systemAvailable
@@ -1698,9 +2686,11 @@ async function enter(data) {
   models = []
   loading = true
   showWorkspace()
-  tools()
-  nav()
-  header()
+  if (!switching) {
+    tools()
+    nav()
+    header()
+  }
   if (inactive) {
     loading = false
     panel(true)
@@ -1714,17 +2704,27 @@ async function enter(data) {
     .then((result) => {
       if (active !== who) return
       models = result
-      chooseModel(currentChat()?.model || getPref('model', ''))
+      if (!running) chooseModel(currentChat()?.model || getPref('model', ''))
       tools()
     })
     .catch(() => {})
   try {
-    await refresh()
+    await refresh(false)
   } finally {
     loading = false
     tools()
   }
-  await openChat(chats.some((c) => c.id === id) ? id : null)
+  const next = currentChat()
+  if (
+    switching &&
+    !historyToken &&
+    (!id || (next && previous && next.updatedAt != null && next.updatedAt === previous.updatedAt))
+  ) {
+    nav()
+    header()
+    return
+  }
+  await openChat(next ? id : null, true, true)
 }
 
 for (const key of ['panel', 'back', 'forward']) $('#' + key).onclick = () => command(key)
@@ -1746,7 +2746,16 @@ for (const button of document.querySelectorAll('[data-menu]')) {
   }
 }
 document.addEventListener('keydown', (e) => {
-  if (e.shiftKey || e.repeat || $('#tools').hidden || manager.open || $('#auth').open) return
+  if (
+    viewer.open ||
+    switchView.open ||
+    e.shiftKey ||
+    e.repeat ||
+    $('#tools').hidden ||
+    manager.open ||
+    $('#auth').open
+  )
+    return
   const key =
     e.altKey && !e.ctrlKey
       ? { ArrowLeft: 'back', ArrowRight: 'forward' }[e.code]
@@ -1890,10 +2899,41 @@ async function signIn(button, key) {
     error(e)
   }
 }
+const copyLogin = $('#copy-login')
+const copyLabel = copyLogin.querySelector('span')
+const loginHint = $('#auth p')
+const defaultHint = loginHint.textContent
+let copyTimer
+copyLogin.onclick = async () => {
+  clearTimeout(copyTimer)
+  try {
+    copyLabel.textContent = (await call('copyLoginLink')) ? 'Скопировано' : 'Ссылка устарела'
+  } catch {
+    copyLabel.textContent = 'Не удалось скопировать'
+  }
+  copyTimer = setTimeout(() => {
+    copyLabel.textContent = 'Скопировать ссылку'
+  }, 2000)
+}
 async function login(key) {
   closeManager()
+  clearTimeout(copyTimer)
+  copyLogin.disabled = true
+  copyLabel.textContent = 'Скопировать ссылку'
+  loginHint.textContent = defaultHint
   $('#auth').showModal()
-  await call('add', key)
+  let opened
+  try {
+    opened = await call('add', key)
+  } catch (e) {
+    $('#auth').close()
+    throw e
+  }
+  if (!$('#auth').open) return
+  copyLogin.disabled = false
+  if (!opened)
+    loginHint.textContent =
+      'Не удалось открыть браузер. Скопируй ссылку и открой её вручную на этом компьютере.'
   if (signing) signing.querySelector('.pending-label').textContent = 'Ждём входа…'
 }
 async function boot() {
@@ -1920,13 +2960,16 @@ async function boot() {
   }
 }
 
-let sending
 async function send() {
-  if (running) return call('stop')
+  if (attaching || loading || inactive) return
+  if (running) return steer()
   const value = text.value.trim()
+  if (/^\/[a-z]*$/i.test(value)) {
+    const command = shortcuts.find(([key]) => '/' + key === value.toLowerCase())
+    if (command) return runShortcut(command[0])
+    return toast('Введи / для списка команд')
+  }
   if (loading || inactive || (!value && !files.length)) return
-  running = true
-  tools()
   hide()
   if (usageInfo) usageInfo.live = false
   const prior = id
@@ -1940,18 +2983,22 @@ async function send() {
   fileList()
   $('.empty')?.remove()
   const mine = document.createElement('div')
-  mine.className = 'mine'
-  mine.textContent = [value, ...selected.map((f) => f.name)].filter(Boolean).join('\n')
-  live = document.createElement('div')
-  live.innerHTML = '<div class="liveTrace">' + trace([], null, true) + '</div><div class="liveText"></div>'
-  $('#content').append(mine, live)
+  mine.className = 'outgoing'
+  mine.innerHTML = userMessageHTML(value, selected)
+  const job = startTimeline(mine)
+  tools()
+  $('#content').append(mine, job.live)
+  if (!reduceMotion.matches) {
+    reveal(job.live, 55, 'translateY(4px)')
+  }
   bottom()
-  steps = new Map()
   try {
-    sending = call('send', {
+    const next = await call('send', {
+      runId: job.runId,
       id,
       text: value,
       extended: windowChoice.enabled,
+      autoCompact,
       fast,
       model,
       effort,
@@ -1959,47 +3006,120 @@ async function send() {
       files: selected.map((f) => f.id),
       folder: !!folder,
     })
-    id = await sending
+    if (next === null) {
+      restoreDraft()
+      return
+    }
+    const original = currentChat()
+    id = next
+    if (prior && prior !== id) {
+      drafts.delete(prior)
+      trail.splice(++at, Infinity, id)
+      if (windowChoice.enabled) setWindowChoice(windowChoice)
+      chats.unshift({ ...original, id, title: 'Ветка · ' + (original?.title || 'Чат') })
+      nav()
+      header()
+      toast('Сообщение отправлено в новую ветку')
+    }
     if (!prior) {
       trail[at] = id
       drafts.delete(null)
       if (draftWindows.has(draftKey)) setWindowChoice(draftWindows.get(draftKey))
       draftWindows.clear()
+      chats.unshift({
+        id,
+        title: value.split('\n')[0].slice(0, 100) || selected[0]?.name || 'Новый чат',
+        model,
+        cwd: folder,
+      })
     }
-    if (mode === 'full') mode = 'read'
-    tools()
+    taskStarted(job, id)
   } catch (e) {
-    mine.remove()
-    live.remove()
-    text.value = value + (text.value ? '\n' + text.value : '')
-    text.oninput()
-    files = selected
-    running = false
-    display()
+    restoreDraft()
     error(e)
-  } finally {
-    sending = null
+  }
+  function restoreDraft() {
+    mine.remove()
+    job.live.remove()
+    text.value = value + (text.value ? '\n' + text.value : '')
+    files = [...selected, ...files]
+    running = null
+    text.oninput()
+    display()
+    text.focus()
   }
 }
+const updateButton = $('#update')
+function showUpdate({ phase, version, percent }) {
+  updateButton.hidden = phase === 'idle'
+  updateButton.disabled = phase !== 'ready'
+  updateButton.querySelector('span').textContent =
+    {
+      checking: 'Проверка обновлений…',
+      downloading: 'Обновление · ' + percent + '%',
+      ready: 'Обновить Vesta',
+      installing: 'Перезапуск…',
+    }[phase] || ''
+  updateButton.title = phase === 'ready' ? 'Vesta ' + version + ' установится при выходе' : ''
+  updateButton.onclick = () => installUpdate(version)
+}
+async function installUpdate(version) {
+  if (running || jobs.size || loading)
+    return toast('Обновление установится при выходе. Дождись завершения задач для перезапуска.')
+  const unsent =
+    text.value.trim() ||
+    files.length ||
+    [...drafts].some(([key, draft]) => key !== id && (draft.text.trim() || draft.files.length))
+  const detail = unsent
+    ? 'В чатах есть неотправленные сообщения. При перезапуске черновики пропадут.'
+    : 'Можно продолжить работу. Обновление установится автоматически при выходе.'
+  if (await ask('Перезапустить Vesta и установить ' + version + '?', detail, 'Перезапустить', !!unsent))
+    await call('installUpdate')
+}
 client.on(async (type, data) => {
+  if (type === 'confirmClose') {
+    const detail =
+      data === 1
+        ? 'В одном чате ещё идёт работа. При выходе задача прервётся.'
+        : 'Активных задач в чатах — ' + data + '. При выходе они прервутся.'
+    if (await ask('Закрыть Vesta?', detail, 'Выйти', true)) await call('closeWithTasks')
+    return
+  }
+  if (type === 'update') return showUpdate(data)
+  if (type === 'updateNotice') return toast(data)
+  if (type === 'installPrompt') return installUpdate(data)
+  if (type === 'about') return ask('Vesta ' + data, 'Клиент для Codex CLI')
+  if (type === 'writerConflict') {
+    writer.dataset.token = data.token
+    writer.returnValue = 'cancel'
+    $('#fork-note').hidden = writer.querySelector('[value="fork"]').hidden = !data.allowFork
+    writer.querySelector('p').textContent = data.allowFork
+      ? 'Закрой приложение, в котором открыт этот чат, и повтори отправку.'
+      : 'Закрой приложение, в котором открыт этот чат, и повтори сжатие.'
+    writer.showModal()
+    return
+  }
   if (type === 'command') return command(data)
   if (type === 'menuClosed')
     document.querySelectorAll('[data-menu]').forEach((b) => b.setAttribute('aria-expanded', 'false'))
   if (type === 'stage') stage(data)
-  if (type === 'install') $('#check [role=status]').textContent = 'Загрузка Codex CLI…'
+  if (type === 'install') {
+    const unpacking = data === 'unpack'
+    const stage = 1 + (unpacking ? 1 : data / 100)
+    $('#check [role=status]').textContent = unpacking
+      ? 'Распаковка Codex CLI…'
+      : 'Загрузка Codex CLI · ' + data + '%'
+    $('.track').setAttribute('aria-valuenow', stage)
+    $('.track span').style.width = (stage * 100) / 3 + '%'
+  }
   if (type === 'ratings') {
     ratings = data
-    if (reasoning.matches(':popover-open')) updateComparison()
-    if (pop.querySelector('.model-menu')) {
-      for (const button of pop.querySelectorAll('.model-option')) {
-        const m = models.find((x) => 'model:' + x.model === button.dataset.action)
-        if (m) button.querySelector('.model-rating').outerHTML = modelRating(m)
-      }
-    }
+    if (pop.querySelector('.model-menu')) renderComparisons()
   }
   if (type === 'log') $('pre').textContent += data + '\n'
   if (type === 'signed') await enter(data)
   if (type === 'failure') {
+    $('#auth').close()
     resetLogin()
     error(data)
   }
@@ -2016,66 +3136,101 @@ client.on(async (type, data) => {
       updateRing()
     }
   }
-  if (type === 'usage' && (running || data.id === id)) {
-    usageInfo = { ...data, model, live: true }
-    const selected = models.find((m) => m.model === model)
-    const { enabled, pending } = choice(selected)
-    if (data.window > 0 && model) {
-      if (!enabled) observedWindows.set(active + ':' + model, data.window)
-      if (enabled || pending) {
-        if (enabled && data.window < selected.extended)
-          toast('Codex сообщил окно ' + fmt(data.window) + ' токенов')
-        setWindowChoice({ enabled, pending: false })
-      }
-    }
-    usage()
-  }
-  if (type === 'step' && running) {
-    steps.set(data.id, data)
-    const el = live.querySelector('.liveTrace'),
-      expanded = el.querySelector('details').open
-    el.innerHTML = trace([...steps.values()], null, true)
-    el.querySelector('details').open = expanded
-  }
-  if (type === 'delta' && running) {
-    const feed = $('#feed'),
-      near = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80
-    live.querySelector('.liveText').append(data)
-    if (near) bottom()
-  }
-  if (type === 'done' && running) {
-    if (sending) await sending
-    running = false
-    loading = true
-    tools()
-    const last = usageInfo
-    try {
-      await refresh()
-      if (!currentChat()) {
-        await new Promise((r) => setTimeout(r, 200))
-        await refresh()
-      }
-      if (currentChat()) {
-        const data = await call('read', id)
-        if (data.items.length) {
-          items = data.items
-          tokens = data.tokens || {}
-          usageInfo = last?.live
-            ? last
-            : data.usage
-              ? { ...data.usage, model: currentChat()?.model || model }
-              : last
-          display()
-        }
-      }
-    } finally {
-      if (live?.isConnected) live.querySelector('.liveTrace').textContent = data ? 'Остановлено' : 'Завершено'
-      loading = false
-      tools()
-      if (data) error(data)
-    }
+  if (type === 'thread') {
+    const job = running?.runId === data.runId ? running : jobs.get(data.threadId)
+    if (job?.runId === data.runId) await job.receive(data.type, data.data)
   }
 })
+function showUsage(data) {
+  usageInfo = { ...data, model, live: true }
+  const selected = models.find((m) => m.model === model)
+  const { enabled, pending } = choice(selected)
+  if (data.window > 0 && model) {
+    if (!enabled) observedWindows.set(active + ':' + model, data.window)
+    if (enabled || pending) {
+      if (enabled && data.window < selected.extended)
+        toast('Codex сообщил окно ' + fmt(data.window) + ' токенов')
+      setWindowChoice({ enabled, pending: false })
+    }
+  }
+  usage()
+}
+function taskStarted(job, key) {
+  job.starting = false
+  job.key = key
+  jobs.set(key, job)
+  const index = chats.findIndex((chat) => chat.id === key)
+  if (index > 0) chats.unshift(...chats.splice(index, 1))
+  if (index >= 0 && job.model) chats[0].model = job.model
+  if (job.usage?.live) showUsage(job.usage)
+  nav()
+  header()
+  tools()
+  if (job.done) void finishTask(job)
+}
+
+async function finishTask(job) {
+  if (job.steering) await job.steering.catch(() => {})
+  if (jobs.get(job.key) !== job) return
+  jobs.delete(job.key)
+  job.live.querySelector('.liveTrace').textContent =
+    job.error || job.interrupted ? 'Остановлено' : 'Завершено'
+  if (job !== running || opening) {
+    if (job === running) running = null
+    if (!job.interrupted)
+      finished.set(job.key, {
+        error: job.error,
+        usage: job.usage?.live ? job.usage : null,
+        model: job.model,
+      })
+    nav()
+    if (opening) highlightChat(opening.key)
+    return
+  }
+  running = null
+  const request = { key: job.key }
+  opening = request
+  historyToken = null
+  loading = true
+  nav()
+  tools()
+  try {
+    const [feed, list] = await Promise.allSettled([
+      call(followBottom ? 'recent' : 'read', job.key),
+      call('list'),
+    ])
+    if (opening !== request) return
+    if (list.status === 'fulfilled') {
+      chats = list.value
+      nav()
+    }
+    if (feed.status === 'rejected') throw feed.reason
+    const data = feed.value
+    if (data?.items.length) {
+      const savedScroll = followBottom ? null : chatFeed.scrollTop
+      items = data.items
+      tokens = data.tokens || {}
+      usageInfo = job.usage?.live ? job.usage : data.usage ? { ...data.usage, model: job.model } : job.usage
+      display(false)
+      if (savedScroll !== null) {
+        followBottom = false
+        chatFeed.scrollTop = savedScroll
+      }
+      historyToken = data.earlier
+      if (historyToken) void prependHistory(historyToken)
+    }
+    if (list.status === 'rejected') error(list.reason)
+  } catch (e) {
+    if (opening === request) error(e)
+  } finally {
+    if (opening === request) {
+      opening = null
+      loading = false
+      tools()
+      if (job.error) error(job.error)
+    }
+  }
+}
 $('#existing').onclick = () => signIn($('#existing'), 'system')
 $('#sign').onclick = () => signIn($('#sign'))
 $('#retry').onclick = () => call('reload')
@@ -2088,4 +3243,5 @@ $('#auth').oncancel = (e) => {
   e.preventDefault()
   $('#cancel').click()
 }
+call('updateState').then(showUpdate)
 boot()

@@ -72,16 +72,28 @@ async function catalog(server) {
   return models
 }
 
+function compactLimit(server, model, extended, percent) {
+  const entry = server.contextModels?.get(model)
+  const size = extended ? entry?.extended : entry?.window
+  return positive(size) && [80, 90].includes(percent) ? Math.floor((size * percent) / 100) : null
+}
+
 // A loaded thread ignores new config on resume. Detach this client's idle
 // subscription before changing its window, retaining the original rollout.
-async function prepareWindow(server, id, model, extended) {
+async function prepareWindow(server, id, model, extended, limit = null) {
   const requested = extended ? server.contextModels?.get(model)?.maxTokens : null
   if (extended && !positive(requested)) throw Error('Codex не сообщил максимальный размер окна этой модели')
   server.threadWindows ??= new Map()
-  if (id && server.threadWindows.has(id) && server.threadWindows.get(id) !== requested) {
+  server.compactLimits ??= new Map()
+  if (
+    id &&
+    server.threadWindows.has(id) &&
+    (server.threadWindows.get(id) !== requested || (server.compactLimits.get(id) ?? null) !== limit)
+  ) {
     await server.call('thread/unsubscribe', { threadId: id })
     server.threadWindows.delete(id)
+    server.compactLimits.delete(id)
   }
   return requested
 }
-module.exports = { catalog, effectiveWindow, prepareWindow }
+module.exports = { catalog, effectiveWindow, prepareWindow, compactLimit }

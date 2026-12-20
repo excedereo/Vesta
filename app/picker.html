@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <title>Vesta</title>
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'"
+    />
+    <link rel="stylesheet" href="style.css" />
+    <style>
+      body {
+        height: 100vh;
+        background: #212121;
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        font-size: 13px;
+      }
+      header,
+      footer,
+      nav,
+      form {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      header {
+        app-region: drag;
+        font-size: 17px;
+      }
+      button {
+        app-region: no-drag;
+        padding: 7px 10px;
+        font: inherit;
+      }
+      header button,
+      footer button:first-of-type {
+        margin-left: auto;
+      }
+      input {
+        flex: 1;
+        background: #171717;
+        color: #eee;
+        border: 1px solid #393939;
+        padding: 8px;
+        border-radius: 8px;
+        font: inherit;
+      }
+      nav {
+        flex-wrap: wrap;
+        gap: 3px;
+      }
+      nav button {
+        background: transparent;
+        color: #bbb;
+      }
+      #list {
+        flex: 1;
+        overflow: auto;
+        background: #191919;
+        border-radius: 10px;
+        padding: 6px;
+      }
+      #list button {
+        display: block;
+        width: 100%;
+        text-align: left;
+        background: transparent;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      #list button:hover,
+      nav button:hover {
+        background: #ffffff0b;
+      }
+      #list button[aria-pressed='true'] {
+        background: #24423e;
+        color: #8ce5d8;
+      }
+      #list button:before {
+        content: '◇';
+        margin-right: 10px;
+        color: #999;
+      }
+      #list .folder:before {
+        content: '▸';
+        color: var(--accent);
+      }
+      #status {
+        color: #aaa;
+      }
+    </style>
+  </head>
+  <body>
+    <header><strong></strong><button aria-label="Закрыть">×</button></header>
+    <form>
+      <button type="button" title="На уровень выше">↑</button><input aria-label="Путь к папке" /><button>
+        Перейти
+      </button>
+    </form>
+    <nav></nav>
+    <div id="list"></div>
+    <footer>
+      <span id="status"></span><button>Отмена</button
+      ><button id="accept" class="primary" disabled>Выбрать</button>
+    </footer>
+    <script src="picker.js"></script>
+  </body>
+</html>

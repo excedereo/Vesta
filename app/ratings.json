@@ -1,319 +1,217 @@
 {
-  "schema": 1,
-  "updated": "2026-12-18",
-  "total": 105,
+  "schema": 2,
+  "metric": "artificial-analysis-intelligence-index",
+  "updated": "2026-12-19",
   "rows": [
     {
       "id": "gpt-6.3-astra",
       "effort": "max",
-      "score": 64.7,
-      "runs": 3
+      "score": 61
     },
     {
       "id": "gpt-6.3-astra",
       "effort": "xhigh",
-      "score": 63.3,
-      "runs": 3
-    },
-    {
-      "id": "gpt-6.2-astra",
-      "effort": "max",
-      "score": 62.7,
-      "runs": 3
-    },
-    {
-      "id": "gpt-6.2-astra",
-      "effort": "xhigh",
-      "score": 60.2,
-      "runs": 5
+      "score": 59
     },
     {
       "id": "gpt-6.3-astra",
       "effort": "high",
-      "score": 59.7,
-      "runs": 3
-    },
-    {
-      "id": "gpt-6.2-astra",
-      "effort": "high",
-      "score": 59.6,
-      "runs": 5
-    },
-    {
-      "id": "claude-fable-5-2",
-      "effort": "max",
-      "score": 58,
-      "runs": 3
-    },
-    {
-      "id": "gpt-6.2-sol",
-      "effort": "max",
-      "score": 54.7,
-      "runs": 3
+      "score": 58
     },
     {
       "id": "gpt-6.3-astra",
       "effort": "medium",
-      "score": 52,
-      "runs": 3
-    },
-    {
-      "id": "claude-sonnet-5-5",
-      "effort": "max",
-      "score": 51.3,
-      "runs": 3
+      "score": 54
     },
     {
       "id": "gpt-6.3-astra",
       "effort": "low",
-      "score": 50.3,
-      "runs": 3
+      "score": 39
     },
     {
-      "id": "gpt-6.2-astra",
-      "effort": "medium",
-      "score": 50.3,
-      "runs": 3
+      "id": "gpt-6.2-sol",
+      "effort": "max",
+      "score": 54
+    },
+    {
+      "id": "gpt-6.2-sol",
+      "effort": "xhigh",
+      "score": 52
     },
     {
       "id": "gpt-6.2-sol",
       "effort": "high",
-      "score": 49.7,
-      "runs": 3
-    },
-    {
-      "id": "gpt-6.2-sol",
-      "effort": "xhigh",
-      "score": 49,
-      "runs": 3
-    },
-    {
-      "id": "claude-fable-5-2",
-      "effort": "xhigh",
-      "score": 49,
-      "runs": 3
-    },
-    {
-      "id": "gpt-6.2-astra",
-      "effort": "low",
-      "score": 46.3,
-      "runs": 3
+      "score": 51
     },
     {
       "id": "gpt-6.2-sol",
       "effort": "medium",
-      "score": 45.7,
-      "runs": 3
+      "score": 48
     },
     {
-      "id": "gpt-6-astra",
-      "effort": "max",
-      "score": 45,
-      "runs": 3
-    },
-    {
-      "id": "gpt-6.1-sol",
-      "effort": "max",
-      "score": 44.3,
-      "runs": 3
-    },
-    {
-      "id": "gpt-5.6-sol",
-      "effort": "max",
-      "score": 43.5,
-      "runs": 2
-    },
-    {
-      "id": "claude-fable-5-2",
-      "effort": "high",
-      "score": 43,
-      "runs": 2
-    },
-    {
-      "id": "gpt-6.1-sol",
-      "effort": "xhigh",
-      "score": 42.7,
-      "runs": 3
-    },
-    {
-      "id": "claude-opus-5-5",
-      "effort": "max",
-      "score": 41.7,
-      "runs": 3
-    },
-    {
-      "id": "claude-fable-5-2",
-      "effort": "medium",
-      "score": 41.5,
-      "runs": 2
-    },
-    {
-      "id": "claude-fable-5-2",
+      "id": "gpt-6.2-sol",
       "effort": "low",
-      "score": 41,
-      "runs": 2
+      "score": 36
     },
     {
       "id": "gpt-6.1-terra",
       "effort": "max",
-      "score": 40.7,
-      "runs": 3
+      "score": 47
     },
     {
-      "id": "gpt-6.1-sol",
+      "id": "gpt-6.1-terra",
+      "effort": "xhigh",
+      "score": 41
+    },
+    {
+      "id": "gpt-6.1-terra",
       "effort": "high",
-      "score": 36.5,
-      "runs": 2
+      "score": 38
     },
     {
-      "id": "gpt-6.2-sol",
+      "id": "gpt-6.1-terra",
+      "effort": "medium",
+      "score": 34
+    },
+    {
+      "id": "gpt-6.1-terra",
       "effort": "low",
-      "score": 36,
-      "runs": 3
+      "score": 25
+    },
+    {
+      "id": "gpt-6.1-terra",
+      "effort": "none",
+      "score": 28
+    },
+    {
+      "id": "gpt-6-luna",
+      "effort": "max",
+      "score": 24
+    },
+    {
+      "id": "gpt-6-luna",
+      "effort": "xhigh",
+      "score": 21
+    },
+    {
+      "id": "gpt-6-luna",
+      "effort": "high",
+      "score": 19
+    },
+    {
+      "id": "gpt-6-luna",
+      "effort": "medium",
+      "score": 16
+    },
+    {
+      "id": "gpt-6-luna",
+      "effort": "low",
+      "score": 9
+    },
+    {
+      "id": "gpt-6-luna",
+      "effort": "none",
+      "score": 9
+    },
+    {
+      "id": "claude-fable-5-2",
+      "effort": "max",
+      "score": 62
+    },
+    {
+      "id": "claude-fable-5-2",
+      "effort": "xhigh",
+      "score": 59
+    },
+    {
+      "id": "claude-fable-5-2",
+      "effort": "high",
+      "score": 58
+    },
+    {
+      "id": "claude-fable-5-2",
+      "effort": "medium",
+      "score": 54
+    },
+    {
+      "id": "claude-fable-5-2",
+      "effort": "low",
+      "score": 51
+    },
+    {
+      "id": "claude-opus-5-5",
+      "effort": "max",
+      "score": 55
     },
     {
       "id": "claude-opus-5-5",
       "effort": "xhigh",
-      "score": 36,
-      "runs": 3
+      "score": 54
+    },
+    {
+      "id": "claude-opus-5-5",
+      "effort": "high",
+      "score": 48
+    },
+    {
+      "id": "claude-opus-5-5",
+      "effort": "medium",
+      "score": 45
+    },
+    {
+      "id": "claude-opus-5-5",
+      "effort": "low",
+      "score": 32
+    },
+    {
+      "id": "claude-sonnet-5-5",
+      "effort": "max",
+      "score": 52
     },
     {
       "id": "claude-sonnet-5-5",
       "effort": "xhigh",
-      "score": 36,
-      "runs": 3
+      "score": 46
     },
     {
       "id": "claude-sonnet-5-5",
       "effort": "high",
-      "score": 34.3,
-      "runs": 3
-    },
-    {
-      "id": "claude-opus-5-5",
-      "effort": "high",
-      "score": 31.7,
-      "runs": 3
-    },
-    {
-      "id": "gpt-5.6-luna",
-      "effort": "max",
-      "score": 31.3,
-      "runs": 3
-    },
-    {
-      "id": "claude-opus-5-5",
-      "effort": "medium",
-      "score": 30.3,
-      "runs": 3
-    },
-    {
-      "id": "gpt-6-sol",
-      "effort": "max",
-      "score": 29.3,
-      "runs": 3
-    },
-    {
-      "id": "gpt-6.1-sol",
-      "effort": "medium",
-      "score": 29,
-      "runs": 2
+      "score": 38
     },
     {
       "id": "claude-sonnet-5-5",
       "effort": "medium",
-      "score": 23.3,
-      "runs": 3
+      "score": 28
     },
     {
-      "id": "gpt-6.1-sol",
+      "id": "claude-sonnet-5-5",
       "effort": "low",
-      "score": 22.5,
-      "runs": 2
-    },
-    {
-      "id": "claude-opus-5-5",
-      "effort": "low",
-      "score": 22.3,
-      "runs": 3
+      "score": 23
     },
     {
       "id": "claude-haiku-5-5",
       "effort": "max",
-      "score": 21.5,
-      "runs": 2
-    },
-    {
-      "id": "gpt-6-luna",
-      "effort": "xhigh",
-      "score": 19,
-      "runs": 5
-    },
-    {
-      "id": "claude-sonnet-5-5",
-      "effort": "low",
-      "score": 19,
-      "runs": 3
-    },
-    {
-      "id": "gpt-6-luna",
-      "effort": "max",
-      "score": 18.6,
-      "runs": 5
+      "score": 34
     },
     {
       "id": "claude-haiku-5-5",
       "effort": "xhigh",
-      "score": 18.3,
-      "runs": 3
+      "score": 31
     },
     {
       "id": "claude-haiku-5-5",
       "effort": "high",
-      "score": 16,
-      "runs": 2
+      "score": 26
     },
     {
-      "id": "gpt-6.1-terra",
-      "effort": "xhigh",
-      "score": 11.3,
-      "runs": 3
-    },
-    {
-      "id": "gpt-6.1-terra",
-      "effort": "high",
-      "score": 9.7,
-      "runs": 3
-    },
-    {
-      "id": "gpt-6-luna",
-      "effort": "high",
-      "score": 8.6,
-      "runs": 5
-    },
-    {
-      "id": "gpt-6.1-terra",
+      "id": "claude-haiku-5-5",
       "effort": "medium",
-      "score": 7.3,
-      "runs": 3
+      "score": 22
     },
     {
-      "id": "gpt-6.1-terra",
+      "id": "claude-haiku-5-5",
       "effort": "low",
-      "score": 6,
-      "runs": 3
-    },
-    {
-      "id": "gpt-6-luna",
-      "effort": "low",
-      "score": 4.7,
-      "runs": 3
-    },
-    {
-      "id": "gpt-6-luna",
-      "effort": "medium",
-      "score": 3.7,
-      "runs": 3
+      "score": 17
     }
   ]
 }

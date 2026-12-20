@@ -1,12 +1,29 @@
-const { app, BrowserWindow, ipcMain, shell, screen, dialog, Menu, nativeImage } = require('electron')
-if (process.platform === 'win32' && !app.commandLine.hasSwitch('vesta-gpu')) app.disableHardwareAcceleration()
+const {
+  app,
+  BrowserWindow,
+  ipcMain,
+  protocol,
+  clipboard,
+  shell,
+  screen,
+  Menu,
+  nativeImage,
+} = require('electron')
+if (process.platform === 'win32') app.setAppUserModelId('excedereo.Vesta')
+if (app.commandLine.hasSwitch('disable-gpu')) app.disableHardwareAcceleration()
 const fs = require('node:fs'),
   p = require('node:path'),
   os = require('node:os'),
   crypto = require('node:crypto')
+const pick = require('./picker.cjs')
 const { findCli } = require('./cli.cjs')
+const images = require('./images.cjs')
+const { SessionCache } = require('./session-cache.cjs')
+const sessions = new SessionCache()
 const { metadata } = require('./preview.cjs')
-const { catalog, prepareWindow } = require('./context.cjs')
+const { catalog, prepareWindow, compactLimit } = require('./context.cjs')
+const { Turns } = require('./turns.cjs')
+const { Updates } = require('./updates.cjs')
 const { Server, history } = require('./server.cjs')
 const root = app.getPath('userData'),
   file = p.join(root, 'profiles.json'),
@@ -15,14 +32,32 @@ let state = { profiles: [] },
   exe,
   win,
   current,
+  reconnecting,
   pending,
   index = new Map(),
-  busy = false,
-  thread,
-  turn
+  previousLabels
+let icons,
+  unread = 0
+function windowIcon(count) {
+  const size = icons.getSize().height
+  const tile = icons.crop({ x: Math.min(count, 10) * size, y: 0, width: size, height: size })
+  // Windows expects tightly packed rows. A crop retains the full sprite sheet stride.
+  return nativeImage.createFromBuffer(tile.toPNG())
+}
+function setUnread(count) {
+  if (!win || win.isDestroyed() || unread === count) return
+  unread = count
+  win.setIcon(windowIcon(count))
+}
 const emit = (type, data) => {
   if (win && !win.isDestroyed()) win.webContents.send('event', type, data)
 }
+const turns = new Turns(emit)
+const updates = new Updates(
+  app.isPackaged && process.platform === 'win32' ? () => require('electron-updater').autoUpdater : null,
+  emit,
+  () => !!(turns.size || pending || lock || writerPrompt || reconnecting),
+)
 const save = () => {
   fs.writeFileSync(file + '.tmp', JSON.stringify(state))
   fs.renameSync(file + '.tmp', file)
@@ -37,9 +72,10 @@ function managed(id) {
   const dir = p.join(root, 'profiles', id),
     link = p.join(dir, 'sessions')
   fs.mkdirSync(dir, { recursive: true })
-  fs.mkdirSync(state.shared, { recursive: true })
-  if (!fs.existsSync(link)) fs.symlinkSync(state.shared, link, 'junction')
-  if (fs.realpathSync(link) !== fs.realpathSync(state.shared)) throw Error('Путь к истории изменился')
+  const shared = state.shared || p.join(root, 'shared', 'sessions')
+  fs.mkdirSync(shared, { recursive: true })
+  if (!fs.existsSync(link)) fs.symlinkSync(shared, link, 'junction')
+  if (fs.realpathSync(link) !== fs.realpathSync(shared)) throw Error('Путь к истории изменился')
   return dir
 }
 async function init() {
@@ -70,15 +106,22 @@ function connect(dir) {
   let s = new Server(exe, dir, (method, v) => {
     if (method === 'account/login/completed' && pending?.s === s) {
       const login = pending
-      pending = null
+      if (v.loginId && login.loginId && v.loginId !== login.loginId) return
       if (!v.success) {
+        pending = null
         s.close()
         emit('failure', 'Вход отменён или не завершён')
         return
       }
-      commit(s, login.id)
-        .then((result) => emit('signed', result))
+      commit(s, login.id, login)
+        .then((result) => {
+          if (pending !== login) return
+          pending = null
+          emit('signed', result)
+        })
         .catch((e) => {
+          if (pending !== login) return
+          pending = null
           s.close()
           emit('failure', e.message)
         })
@@ -89,25 +132,81 @@ function connect(dir) {
       (!v.rateLimits.limitId || v.rateLimits.limitId === 'codex')
     )
       emit('limits', { profile: state.active, value: v.rateLimits })
-    if (v?.threadId && v.threadId !== thread) return
+    const job = turns.event(v)
+    if (!job) return
     if (method === 'thread/tokenUsage/updated')
-      emit('usage', {
+      job.send('usage', {
         id: v.threadId,
         used: v.tokenUsage.last.totalTokens,
         window: v.tokenUsage.modelContextWindow,
       })
+    if (method === 'turn/started') turns.ready(job, v.turn.id)
+    if (
+      method === 'item/completed' &&
+      v.item.type === 'agentMessage' &&
+      v.item.phase !== 'commentary' &&
+      v.item.text?.trim()
+    )
+      job.replyReady = true
     if (method === 'item/started' || method === 'item/completed') {
+      if (v.item.type === 'contextCompaction') job.send('compaction', method === 'item/started')
       const step = activity(v.item)
-      if (step) emit('step', { ...step, id: v.item.id, done: method === 'item/completed' })
+      if (step) {
+        const sources = toolImages(v.item)
+        job.send('step', {
+          ...step,
+          kind: v.item.type,
+          id: v.item.id,
+          done: method === 'item/completed',
+          action: v.item.commandActions?.[0],
+          pictures: sources.map((src) => images.register(src, undefined, job.threadId)).filter(Boolean),
+        })
+      }
+      if (v.item.type === 'agentMessage' && method === 'item/completed')
+        job.send('messageEnd', { id: v.item.id, text: v.item.text })
     }
-    if (method === 'item/agentMessage/delta') emit('delta', v.delta)
+    if (method === 'item/agentMessage/delta') job.send('delta', { id: v.itemId, text: v.delta })
+    if (method === 'item/commandExecution/outputDelta')
+      job.send('commandOutput', { id: v.itemId, text: v.delta })
     if (method === 'turn/completed') {
-      busy = false
-      turn = null
-      emit('done', v.turn.error?.message)
+      if (job.replyReady && v.turn.status === 'completed' && win && !win.isDestroyed()) {
+        if (win.isMinimized() || !win.isFocused()) setUnread(unread + 1)
+      }
+      sessions.invalidate(job.threadId)
+      job.send('done', {
+        interrupted: v.turn.status === 'interrupted',
+        error:
+          v.turn.error?.message || (v.turn.status === 'failed' ? 'Codex не смог завершить задачу' : null),
+      })
+      turns.end(job)
     }
   })
+  s.onDisconnect = () => {
+    if (s === current) turns.disconnect()
+    if (pending?.s === s) {
+      pending = null
+      emit('failure', 'Codex CLI закрылся во время входа. Попробуй ещё раз.')
+    }
+  }
   return s
+}
+async function reconnect(previous) {
+  const saved = profile(state.active)
+  const s = connect(previous.home)
+  try {
+    await s.ready
+    const { account } = await s.call('account/read')
+    if (!saved || account?.type !== 'chatgpt' || !account.email || account.email !== saved.email)
+      throw Error('Аккаунт Codex изменился. Войди в Vesta заново.')
+    if (previous !== current || state.active !== saved.id || pending || s.dead)
+      throw Error('Подключение изменилось. Повтори действие.')
+    s.contextModels = previous.contextModels
+    current = s
+    refreshLimits(s, saved.id)
+  } catch (e) {
+    s.close()
+    throw e
+  }
 }
 async function displayName(home, account) {
   if (account.name?.trim()) return account.name.trim()
@@ -125,20 +224,38 @@ async function displayName(home, account) {
   }
   return null
 }
-async function commit(s, id) {
+async function commit(s, id, login) {
   const { account } = await s.call('account/read')
   if (account?.type !== 'chatgpt') throw Error('Требуется повторный вход в ChatGPT')
   const record = { id, email: account.email || 'ChatGPT', plan: account.planType }
   const name = await displayName(s.home, account)
+  if (login && pending !== login) return
+  if (s.dead) throw Error('Нет связи с Codex CLI')
   record.name = name
-  if (profile(id) && profile(id).email !== record.email) delete profile(id).avatar
-  if (profile(id)) Object.assign(profile(id), record)
-  else state.profiles.push(record)
-  state.active = id
-  save()
+  const previous = state
+  const existing = profile(id)
+  const updated = { ...existing, ...record }
+  if (existing?.email !== record.email) delete updated.avatar
+  state = {
+    ...state,
+    shared:
+      state.shared || (id === 'system' ? p.join(system, 'sessions') : p.join(root, 'shared', 'sessions')),
+    active: id,
+    profiles: existing
+      ? state.profiles.map((x) => (x.id === id ? updated : x))
+      : [...state.profiles, updated],
+  }
+  try {
+    save()
+  } catch (e) {
+    state = previous
+    throw e
+  }
   current?.close()
   current = s
-  thread = null
+  previousLabels = new Map([...index].map(([key, { title, section }]) => [key, { title, section }]))
+  earlier = null
+  sessions.clear()
   index.clear()
   refreshLimits(s, id)
   return { ...info(), name }
@@ -185,7 +302,7 @@ async function changeAvatar(remove, id = state.active) {
   if (!me || !current) throw Error('Сначала войдите в аккаунт')
   let avatar = null
   if (!remove) {
-    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+    const { canceled, filePaths } = await pick(win, {
       title: 'Выбрать фото профиля',
       properties: ['openFile'],
       filters: [{ name: 'Изображения', extensions: ['png', 'jpg', 'jpeg'] }],
@@ -221,7 +338,7 @@ async function logout(id = state.active) {
   if (!profile(id)) throw Error('Неизвестный профиль')
   const selected = id === state.active
   if (id !== 'system') {
-    const s = (selected && current) || new Server(exe, managed(id))
+    const s = selected && current && !current.dead ? current : new Server(exe, managed(id))
     try {
       await s.ready
       await s.call('account/logout')
@@ -244,14 +361,14 @@ async function logout(id = state.active) {
   if (!selected) return
   current?.close()
   current = null
-  thread = null
-  turn = null
+  previousLabels = undefined
+  earlier = null
+  sessions.clear()
   index.clear()
 }
 async function activate(id) {
   if (!profile(id) && !(id === 'system' && (!state.shared || state.shared === p.join(system, 'sessions'))))
     throw Error('Неизвестный профиль')
-  if (id === 'system' && !state.shared) state.shared = p.join(system, 'sessions')
   const s = connect(id === 'system' ? system : managed(id))
   try {
     await s.ready
@@ -264,39 +381,48 @@ async function activate(id) {
   }
 }
 async function add(id) {
-  if (!state.shared) state.shared = p.join(root, 'shared', 'sessions')
   if (!id) id = crypto.randomUUID()
   else if (!profile(id) || id === 'system') throw Error('Войдите через системный Codex CLI')
   const s = connect(managed(id))
+  const attempt = { s, id }
+  pending = attempt
   try {
     await s.ready
+    if (pending !== attempt) return false
     const login = await s.call('account/login/start', { type: 'chatgpt' })
+    if (pending !== attempt) return false
     const url = new URL(login.authUrl)
     if (
       url.protocol !== 'https:' ||
       !['auth.openai.com', 'chatgpt.com', 'auth0.openai.com'].includes(url.hostname)
     )
       throw Error('Неизвестный адрес входа')
-    pending = { s, id, loginId: login.loginId }
-    await shell.openExternal(url.href)
+    attempt.loginId = login.loginId
+    attempt.url = url.href
   } catch (e) {
+    if (pending !== attempt) return false
     pending = null
     s.close()
     throw e
   }
+  return shell.openExternal(attempt.url).then(
+    () => true,
+    () => false,
+  )
 }
 let selectedFolder = null
 const attachments = new Map()
 async function chooseFolder() {
-  const { filePaths } = await dialog.showOpenDialog(win, {
+  const { filePaths } = await pick(win, {
     title: 'Рабочая папка нового чата',
     properties: ['openDirectory'],
   })
-  if (filePaths[0]) selectedFolder = filePaths[0]
+  if (!filePaths[0]) return null
+  selectedFolder = filePaths[0]
   return selectedFolder
 }
 async function attach() {
-  const { filePaths } = await dialog.showOpenDialog(win, {
+  const { filePaths } = await pick(win, {
     properties: ['openFile', 'multiSelections'],
     filters: [
       {
@@ -338,8 +464,26 @@ async function attach() {
   return filePaths.map((path) => {
     const id = crypto.randomUUID()
     attachments.set(id, path)
-    return { id, name: p.basename(path) }
+    return { id, name: p.basename(path), src: images.register(path, id) }
   })
+}
+function imageAttachment({ bytes, name }) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 12 || bytes.length > 20 * 1024 * 1024)
+    throw Error('Выбери изображение до 20 МБ')
+  const data = Buffer.from(bytes)
+  const type =
+    data.readUInt32BE(0) === 0x89504e47
+      ? 'png'
+      : data[0] === 255 && data[1] === 216
+        ? 'jpeg'
+        : data.toString('ascii', 8, 12) === 'WEBP'
+          ? 'webp'
+          : null
+  if (!type) throw Error('Поддерживаются PNG, JPEG и WebP')
+  const url = 'data:image/' + type + ';base64,' + data.toString('base64')
+  const id = crypto.randomUUID()
+  attachments.set(id, { url })
+  return { id, name: p.basename(name || 'image.' + type), src: images.register(url, id) }
 }
 async function userInput(text, files) {
   const parts = []
@@ -347,6 +491,10 @@ async function userInput(text, files) {
   for (const file of files) {
     const path = attachments.get(file)
     if (!path) throw Error('Прикрепи файл ещё раз')
+    if (path.url) {
+      parts.push({ type: 'image', url: path.url })
+      continue
+    }
     const stat = await fs.promises.stat(path)
     if (!stat.isFile()) throw Error('Выбери обычный файл')
     if (/\.(png|jpe?g|webp)$/i.test(path)) {
@@ -364,29 +512,51 @@ async function userInput(text, files) {
   return parts
 }
 async function list() {
-  const result = await history([current])
+  const server = current
+  const result = await history([server], previousLabels ?? index)
+  if (server !== current) throw Error('Аккаунт изменился')
+  for (const [key, entry] of index) {
+    if ((turns.has(key) || entry.provisional) && !result.index.has(key)) result.index.set(key, entry)
+  }
   if (result.errors.length) throw Error(result.errors[0])
+  previousLabels = undefined
   index = result.index
-  return [...index.values()]
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .map(({ id, title, updatedAt, cwd, section, model }) => {
-      const folder =
-        cwd && cwd !== p.join(root, 'workspace') && !/[\\/]Codex[\\/]\d{4}-\d\d-\d\d[\\/]/i.test(cwd)
-          ? p.basename(cwd)
-          : ''
-      return {
-        id,
-        title,
-        updatedAt,
-        cwd,
-        model,
-        project: section || folder,
-        home: cwd === p.join(root, 'workspace'),
-      }
-    })
+  return [...index.values()].map(({ id, title, updatedAt, cwd, section, model, parent }) => {
+    const folder =
+      cwd && cwd !== p.join(root, 'workspace') && !/[\\/]Codex[\\/]\d{4}-\d\d-\d\d[\\/]/i.test(cwd)
+        ? p.basename(cwd)
+        : ''
+    return {
+      id,
+      title: parent ? 'Ветка · ' + title : title,
+      updatedAt,
+      cwd,
+      model,
+      project: section || folder,
+      home: cwd === p.join(root, 'workspace'),
+    }
+  })
+}
+function toolImages(i) {
+  if (i.type === 'imageView') return [i.path]
+  const parts = i.contentItems || i.result?.content || i.output
+  if (!Array.isArray(parts)) return []
+  return parts.flatMap((part) => {
+    if (part.type === 'input_image') return [part.image_url]
+    if (part.type === 'inputImage') return [part.imageUrl]
+    if (part.type === 'image' && part.data) return ['data:' + part.mimeType + ';base64,' + part.data]
+    return []
+  })
 }
 function activity(i) {
   switch (i.type) {
+    case 'functionCallOutput':
+      return {
+        label: i.name || 'Инструмент',
+        output: typeof i.output === 'string' ? i.output.slice(0, 20000) : undefined,
+      }
+    case 'imageGeneration':
+      return { label: 'Создание изображения', status: i.status }
     case 'commandExecution':
       return { label: i.command || 'Команда', status: i.status, output: i.aggregatedOutput?.slice(0, 20000) }
     case 'fileChange':
@@ -406,49 +576,220 @@ function activity(i) {
       return { label: 'Просмотр изображения' }
   }
 }
-async function read(id) {
+let earlier = null
+function previewItems(items, id, append = false) {
+  return images.prepareImages(
+    items.map((item) => ({ ...item })),
+    attachments,
+    append,
+    id,
+    turns,
+  )
+}
+async function read(id, progressive = false) {
+  earlier = null
+  if (id === null) return sessions.read(null)
   const entry = index.get(id)
   if (!entry) throw Error('Чат не найден')
-  let cursor = null,
-    items = []
+  const first = Promise.withResolvers()
+  const full = sessions.read(entry, (stale) => loadSession(entry, stale, progressive ? first.resolve : null))
+  if (!progressive) {
+    const result = await full
+    if (result) return { ...result, items: previewItems(result.items, id) }
+    return
+  }
+  const recent = await Promise.race([first.promise, full])
+  if (!recent) return
+  const items = recent.items.slice(-(recent.recentCount || 10))
+  const token = crypto.randomUUID()
+  earlier = { token, id, full: full.catch(() => null), count: items.length }
+  return { items: previewItems(items, id), usage: recent.usage, tokens: recent.tokens, earlier: token }
+}
+async function readEarlier(token) {
+  const pending = earlier
+  if (!pending || pending.token !== token) return
+  const result = await pending.full
+  if (earlier !== pending) return
+  earlier = null
+  if (!result) throw Error('Не удалось загрузить начало истории')
+  const older = result.items.slice(0, result.items.length - pending.count)
+  return { items: previewItems(older, pending.id, true), usage: result.usage, tokens: result.tokens }
+}
+async function loadSession(entry, stale, onRecent) {
+  const { id } = entry
+  const pages = []
+  let metrics,
+    recentCount,
+    cursor = null
   do {
     const page = await current.call('thread/turns/list', {
       threadId: id,
       itemsView: 'full',
-      sortDirection: 'asc',
+      sortDirection: 'desc',
       cursor,
-      limit: 40,
+      limit: !cursor && onRecent ? 5 : 40,
     })
-    for (const t of page.data) {
-      const steps = [],
+    if (stale()) return
+    const items = []
+    for (const t of page.data.reverse()) {
+      let steps = [],
         replies = []
-      for (const i of t.items) {
-        if (i.type === 'userMessage')
+      function flushReply(final) {
+        if (replies.length || steps.length || (final && t.error))
           items.push({
-            user: true,
-            text: i.content.map((c) => c.text || '[Вложение]').join('\n'),
+            text: replies.join('\n\n') || (final && t.error?.message) || '',
+            steps,
+            duration: final ? t.durationMs : null,
+            turnId: final ? t.id : undefined,
+          })
+        steps = []
+        replies = []
+      }
+      for (const i of t.items) {
+        if (i.type === 'userMessage') {
+          flushReply(false)
+          items.push({
+            ...images.userMessage(i.content),
             time: t.startedAt,
           })
-        else if (i.type === 'agentMessage') replies.push(i.text)
-        else {
+        } else if (i.type === 'agentMessage') {
+          if (!i.text?.trim()) continue
+          if (i.phase === 'commentary') steps.push({ kind: 'commentary', text: i.text })
+          else replies.push(i.text)
+        } else {
           const step = activity(i)
-          if (step) steps.push(step)
+          if (step)
+            steps.push({ ...step, kind: i.type, action: i.commandActions?.[0], durationMs: i.durationMs })
         }
       }
-      if (replies.length || steps.length || t.error)
-        items.push({
-          text: replies.join('\n\n') || t.error?.message || '',
-          steps,
-          duration: t.durationMs,
-          turnId: t.id,
-        })
+      flushReply(true)
+    }
+    pages.push(items)
+    if (!cursor) {
+      if (onRecent && items.length) {
+        recentCount = items.length
+        onRecent({ items, recentCount })
+      }
+      if (items.length) metrics = metadata(entry.path, state.shared, false, stale).catch(() => null)
     }
     cursor = page.nextCursor
   } while (cursor)
-  const roll = await metadata(entry.path, state.shared, !items.length)
-  return { items: items.length ? items : roll.items, usage: roll.usage, tokens: roll.tokens }
+  const items = pages.reverse().flat()
+  const roll = metrics
+    ? (await metrics) || {}
+    : await metadata(entry.path, state.shared, !items.length, stale)
+  return {
+    items: items.length ? items : roll.items,
+    recentCount,
+    usage: roll.usage,
+    tokens: roll.tokens,
+  }
 }
-async function send({ id, text, model, effort, mode, files = [], folder, extended = false, fast = false }) {
+let writerPrompt
+function writerChoice(allowFork) {
+  return new Promise((resolve) => {
+    const token = crypto.randomUUID()
+    writerPrompt = { token, resolve }
+    emit('writerConflict', { token, allowFork })
+  })
+}
+function answerWriter(choice = 'cancel') {
+  const prompt = writerPrompt
+  writerPrompt = null
+  prompt?.resolve(choice)
+}
+async function resumeForWrite(params, allowFork) {
+  while (true) {
+    try {
+      return (await current.call('thread/resume', params)).thread
+    } catch (e) {
+      if (!/already has an active writer/i.test(e.message)) throw e
+      const response = await writerChoice(allowFork)
+      if (response === 'cancel') return null
+      if (response === 'fork' && allowFork) return (await current.call('thread/fork', params)).thread
+    }
+  }
+}
+async function ensureThread({ id, model, extended, folder, autoCompact }, sandbox, allowFork = false) {
+  if (id && turns.has(id)) throw Error('В этом чате уже выполняется задача')
+  const limit = compactLimit(current, model, extended, autoCompact)
+  const requested = await prepareWindow(current, id, model, extended, limit)
+  if (!id || !current.threadWindows.has(id)) {
+    const params = { sandbox, approvalPolicy: 'never' }
+    // Omitting config on resume preserves the previous override. Send {} to reset it.
+    params.config = requested ? { model_context_window: requested } : {}
+    if (limit) params.config.model_auto_compact_token_limit = limit
+    if (id) params.threadId = id
+    else {
+      params.cwd = folder && selectedFolder ? selectedFolder : p.join(root, 'workspace')
+      if (!folder) fs.mkdirSync(params.cwd, { recursive: true })
+    }
+    if (model) params.model = model
+    const opened = id
+      ? await resumeForWrite({ ...params, excludeTurns: true }, allowFork)
+      : (await current.call('thread/start', params)).thread
+    if (!opened) return false
+    id = opened.id
+    if (!index.has(id))
+      index.set(id, {
+        id,
+        title: opened.name || '',
+        path: opened.path,
+        cwd: opened.cwd,
+        parent: opened.forkedFromId,
+        model,
+        provisional: true,
+      })
+    current.threadWindows.set(id, requested)
+    current.compactLimits.set(id, limit)
+  }
+  return id
+}
+async function compact(options) {
+  if (!options.id || !index.has(options.id)) throw Error('Открой чат для сжатия')
+  const threadId = await ensureThread(options, 'read-only')
+  if (!threadId) return false
+  const job = turns.start(threadId, options.runId)
+  try {
+    await current.call('thread/compact/start', { threadId })
+    return true
+  } catch (e) {
+    turns.end(job)
+    throw e
+  }
+}
+async function openLink(raw) {
+  if (typeof raw !== 'string' || /[\x00-\x1f]/.test(raw)) throw Error('Некорректная ссылка')
+  if (/^https?:\/\//i.test(raw)) {
+    const url = new URL(raw)
+    if (url.username || url.password) throw Error('Ссылка содержит данные входа')
+    return shell.openExternal(url.href)
+  }
+  let file = raw
+  if (/^file:/i.test(file)) file = require('node:url').fileURLToPath(file)
+  else {
+    try {
+      file = decodeURIComponent(file)
+    } catch {}
+  }
+  if (!/^[a-z]:[\\/]/i.test(file) || file.slice(2).includes(':')) throw Error('Нужен локальный путь к файлу')
+  file = p.normalize(file)
+  if (!fs.existsSync(file)) throw Error('Файл не найден')
+  shell.showItemInFolder(file)
+}
+async function send({
+  id,
+  runId,
+  text,
+  model,
+  effort,
+  mode,
+  files = [],
+  folder,
+  extended = false,
+  fast = false,
+  autoCompact,
+}) {
   if ((!text.trim() && !files.length) || (id && !index.has(id))) throw Error('Проверь сообщение и чат')
   let policy = { type: 'readOnly', networkAccess: false }
   let sandbox = 'read-only'
@@ -463,42 +804,20 @@ async function send({ id, text, model, effort, mode, files = [], folder, extende
     }
   } else if (mode === 'full') {
     sandbox = 'danger-full-access'
-    if (
-      dialog.showMessageBoxSync(win, {
-        type: 'warning',
-        title: 'Vesta',
-        message: 'Разрешить полный доступ для этого сообщения?',
-        detail:
-          'Codex сможет выполнять команды, обращаться к сети и менять файлы за пределами проекта без дополнительных подтверждений.',
-        buttons: ['Отмена', 'Разрешить'],
-        defaultId: 0,
-        cancelId: 0,
-      }) !== 1
-    )
-      throw Error('Полный доступ отменён')
     policy = { type: 'dangerFullAccess' }
   }
   const input = await userInput(text, files)
-  busy = true
+  const fastTier = current.contextModels?.get(model)?.fastTier
+  if (fast && !fastTier) throw Error('Для этой модели Fast недоступен')
+  const threadId = await ensureThread({ id, model, extended, folder, autoCompact }, sandbox, true)
+  if (!threadId) return null
+  const entry = index.get(threadId)
+  if (entry?.provisional && !entry.title)
+    entry.title = text.trim().split('\n')[0].slice(0, 100) || 'Новый чат'
+  const job = turns.start(threadId, runId)
   try {
-    const fastTier = current.contextModels?.get(model)?.fastTier
-    if (fast && !fastTier) throw Error('Для этой модели Fast недоступен')
-    const requested = await prepareWindow(current, id, model, extended)
-    if (!id || thread !== id || !current.threadWindows.has(id)) {
-      const params = { sandbox, approvalPolicy: 'never' }
-      // Omitting config on resume preserves the previous override. Send {} to reset it.
-      params.config = requested ? { model_context_window: requested } : {}
-      if (id) params.threadId = id
-      else {
-        params.cwd = folder && selectedFolder ? selectedFolder : p.join(root, 'workspace')
-        if (!folder) fs.mkdirSync(params.cwd, { recursive: true })
-      }
-      if (model) params.model = model
-      thread = (await current.call(id ? 'thread/resume' : 'thread/start', params)).thread.id
-      current.threadWindows.set(thread, requested)
-    }
     const result = await current.call('turn/start', {
-      threadId: thread,
+      threadId,
       input,
       sandboxPolicy: policy,
       approvalPolicy: 'never',
@@ -506,15 +825,22 @@ async function send({ id, text, model, effort, mode, files = [], folder, extende
       effort: effort || undefined,
       serviceTierForTurn: fast ? fastTier : 'default',
     })
-    if (busy) turn = result.turn.id
-    for (const f of files) attachments.delete(f)
-    return thread
+    turns.ready(job, result.turn.id)
+    consumeAttachments(files, threadId)
+    return threadId
   } catch (e) {
-    busy = false
+    turns.end(job)
     throw e
   }
 }
+function consumeAttachments(files, threadId) {
+  for (const f of files) {
+    images.assign(f, threadId)
+    attachments.delete(f)
+  }
+}
 let lock = false
+let closing = false
 function popupMenu({ name, x, y, canBack, canForward, sidebar, ready }) {
   const action = (label, key, accelerator, enabled = true) => ({
     label,
@@ -525,7 +851,7 @@ function popupMenu({ name, x, y, canBack, canForward, sidebar, ready }) {
   const sep = { type: 'separator' }
   const menus = {
     file: [
-      action('Новый чат', 'new', 'Ctrl+N', ready && !busy),
+      action('Новый чат', 'new', 'Ctrl+N', ready),
       action('Найти чат', 'search', 'Ctrl+K'),
       sep,
       { role: 'close', label: 'Закрыть окно' },
@@ -551,14 +877,12 @@ function popupMenu({ name, x, y, canBack, canForward, sidebar, ready }) {
     ],
     help: [
       {
+        label: updates.state.phase === 'ready' ? 'Установить обновление…' : 'Проверить обновления',
+        click: () => updates.check(true),
+      },
+      {
         label: 'О Vesta',
-        click: () =>
-          dialog.showMessageBox(win, {
-            title: 'О Vesta',
-            message: 'Vesta ' + app.getVersion(),
-            detail: 'Клиент для Codex CLI',
-            buttons: ['Закрыть'],
-          }),
+        click: () => emit('about', app.getVersion()),
       },
     ],
   }
@@ -570,20 +894,81 @@ function popupMenu({ name, x, y, canBack, canForward, sidebar, ready }) {
 ipcMain.handle('action', async (event, op, arg) => {
   if (event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame)
     throw Error('Доступ запрещён')
+  if (op === 'updateState') return updates.state
+  if (op === 'installUpdate') return updates.install()
+  if (op === 'closeWithTasks') {
+    closing = true
+    win.close()
+    return
+  }
+  if (updates.state.phase === 'installing') throw Error('Vesta перезапускается')
+  // Recover the connection for the next operation. Never replay a submitted turn.
+  if (
+    current?.dead &&
+    ['list', 'read', 'recent', 'models', 'send', 'fork', 'compact', 'refreshLimits'].includes(op)
+  ) {
+    if (pending || lock) throw Error('Дождись завершения текущей операции')
+    reconnecting ??= reconnect(current).finally(() => {
+      reconnecting = null
+    })
+    await reconnecting
+  }
+  if (op === 'restart' && event.senderFrame.url.endsWith('/recovery.html')) {
+    app.relaunch()
+    app.quit()
+    return
+  }
   if (op === 'menu') return popupMenu(arg)
-  if (op === 'benchmark') return shell.openExternal('https://github.com/phuryn/bug-hunt-bench')
+  if (op === 'writerChoice') {
+    if (writerPrompt && writerPrompt.token === arg?.token && ['cancel', 'retry', 'fork'].includes(arg.choice))
+      answerWriter(arg.choice)
+    return
+  }
+  if (op === 'imageAttachment') return imageAttachment(arg)
+  if (op === 'link') return openLink(arg)
+  if (op === 'benchmark') return shell.openExternal('https://artificialanalysis.ai/leaderboards/models')
   if (op === 'profileLimits') return profileLimits(arg)
   if (op === 'manageUsage') return shell.openExternal('https://chatgpt.com/codex/settings/usage')
   if (op === 'refreshLimits' && current) return refreshLimits(current, state.active)
   if (op === 'models' && current) return catalog(current)
-  if (op === 'stop' && busy && turn) return current.call('turn/interrupt', { threadId: thread, turnId: turn })
-  if (op === 'cancel' && pending) {
-    const x = pending
-    pending = null
-    x.s.close()
+  if (op === 'stop') return current.call('turn/interrupt', turns.target(arg))
+  if (op === 'steer') {
+    const { threadId, expectedTurnId, text, files } = arg
+    const input = await userInput(text, files)
+    turns.target(arg)
+    if (!input.length) throw Error('Пустое сообщение')
+    try {
+      await current.call('turn/steer', { threadId, expectedTurnId, input })
+    } catch (e) {
+      if (!turns.has(threadId) || /no active turn|turn mismatch/i.test(e.message))
+        throw Error('Задача уже завершена. Отправь сообщение ещё раз.')
+      throw e
+    }
+    consumeAttachments(files, threadId)
     return
   }
-  if (busy || lock || pending) throw Error('Дождитесь завершения операции')
+  if (op === 'discardAttachment') {
+    if (attachments.delete(arg)) images.forget(arg)
+    return
+  }
+  if (op === 'copyLoginLink') {
+    if (!pending?.url) return false
+    clipboard.writeText(pending.url)
+    return true
+  }
+  if (op === 'cancel') {
+    const x = pending
+    pending = null
+    x?.s.close()
+    return
+  }
+  if (op === 'earlier') return readEarlier(arg)
+  if (turns.size && ['init', 'reload', 'removeProfile', 'logout', 'switch', 'add'].includes(op))
+    throw Error('Сначала дождись завершения задач во всех чатах')
+  if (op === 'list') return list()
+  if (lock || pending || reconnecting) throw Error('Дождитесь завершения операции')
+  if (op === 'read') return read(arg)
+  if (op === 'recent') return read(arg, true)
   lock = true
   try {
     switch (op) {
@@ -608,12 +993,20 @@ ipcMain.handle('action', async (event, op, arg) => {
         return await add(arg)
       case 'folder':
         return await chooseFolder()
+      case 'fork': {
+        if (!index.has(arg)) throw Error('Открой чат для создания ветки')
+        const { thread: branch } = await current.call('thread/fork', {
+          threadId: arg,
+          excludeTurns: true,
+          sandbox: 'read-only',
+          approvalPolicy: 'never',
+        })
+        return branch.id
+      }
       case 'attach':
         return await attach()
-      case 'list':
-        return await list()
-      case 'read':
-        return await read(arg)
+      case 'compact':
+        return await compact(arg)
       case 'send':
         return await send(arg)
     }
@@ -628,18 +1021,17 @@ else {
     win?.focus()
   })
   app.whenReady().then(() => {
-    const { width: w, height: h } = screen.getPrimaryDisplay().workAreaSize
-    const width = Math.min(1430, w - 32),
-      height = Math.min(925, h - 32)
+    protocol.handle('vesta-image', images.serve)
+    const { restoreWindow, rememberWindow } = require('./window-state.cjs')
+    const windowFile = p.join(root, 'window-state.json')
+    const { bounds, maximized } = restoreWindow(windowFile, screen)
+    icons = nativeImage.createFromPath(p.join(__dirname, 'icons.png'))
     win = new BrowserWindow({
+      icon: windowIcon(0),
       show: false,
       titleBarStyle: 'hidden',
       titleBarOverlay: { height: 36, color: '#181818', symbolColor: '#e7e7e7' },
-      width,
-      height,
-      minWidth: Math.min(770, width),
-      minHeight: Math.min(540, height),
-      center: true,
+      ...bounds,
       backgroundColor: '#181818',
       autoHideMenuBar: true,
       webPreferences: {
@@ -649,6 +1041,15 @@ else {
         nodeIntegration: false,
       },
     })
+    rememberWindow(win, windowFile)
+    win.on('close', (event) => {
+      if (closing || !turns.size || win.webContents.isCrashed()) return
+      event.preventDefault()
+      emit('confirmClose', turns.size)
+    })
+    win.on('focus', () => setUnread(0))
+    win.webContents.on('did-start-loading', () => answerWriter())
+    win.on('closed', () => answerWriter())
     win.removeMenu()
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     win.webContents.on('will-navigate', (e) => e.preventDefault())
@@ -657,22 +1058,19 @@ else {
       if (settled || win.isDestroyed()) return
       settled = true
       clearTimeout(deadline)
-      const retry = dialog.showMessageBoxSync({
-        type: 'error',
-        title: 'Vesta',
-        message: 'Окно не смогло отобразить экран запуска.',
-        buttons: ['Перезапустить', 'Закрыть'],
-        cancelId: 1,
-      })
-      if (retry === 0) app.relaunch()
-      app.quit()
+      win.loadFile(p.join(__dirname, 'recovery.html')).then(
+        () => win.show(),
+        () => app.quit(),
+      )
     }
     const deadline = setTimeout(failed, 12000)
     win.once('ready-to-show', () => {
       if (settled) return
       settled = true
       clearTimeout(deadline)
+      if (maximized) win.maximize()
       win.show()
+      updates.schedule()
     })
     win.loadFile(p.join(__dirname, 'index.html')).catch(failed)
   })

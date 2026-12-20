@@ -3,42 +3,18 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
-const { refresh, normalize, validate } = require('./app/ratings.cjs')
+const { refresh, validate } = require('./app/ratings.cjs')
 const snapshot = require('./app/ratings.json')
 
-test('Compare only current, repeated measurements with an explicit reasoning effort', () => {
-  const base = {
-    model_id: 'gpt-6.3-astra',
-    harness: 'Codex CLI',
-    effort_status: 'first_party',
-    n_runs: 3,
-    effort: 'medium',
-    fixed: 52,
+test('Intelligence Index rejects legacy data, duplicates and invalid scores', () => {
+  assert.deepEqual(validate(snapshot), snapshot)
+  assert.throws(() => validate({ ...snapshot, schema: 1, total: 105 }))
+  assert.throws(() => validate({ ...snapshot, metric: 'other' }))
+  assert.throws(() => validate({ ...snapshot, rows: [...snapshot.rows, snapshot.rows[0]] }))
+  for (const score of [null, -1, 101]) {
+    const rows = snapshot.rows.map((r, i) => (i ? r : { ...r, score }))
+    assert.throws(() => validate({ ...snapshot, rows }))
   }
-  const claude = {
-    ...base,
-    model_id: 'claude-sonnet-5-5',
-    harness: 'Claude Code',
-    effort: 'max',
-    fixed: 51.3,
-  }
-  const data = normalize({
-    meta: { updated: '2026-12-18', planted_total: 105 },
-    runs: [
-      base,
-      claude,
-      { ...base, n_runs: 1 },
-      { ...base, superseded: 'old' },
-      { ...base, harness: 'other' },
-      { ...base, effort: null },
-    ],
-  })
-  assert.equal(data.rows.length, 2)
-  assert.throws(() => validate({ ...data, total: 104 }))
-  assert.throws(() => validate({ ...data, rows: [...data.rows, data.rows[0]] }))
-  assert.throws(() =>
-    validate({ ...data, rows: [...data.rows, { ...data.rows[0], effort: 'low', score: 106 }] }),
-  )
 })
 test('Cache works offline, skips redundant downloads and refuses invalid or older data', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vesta-ratings-'))
@@ -53,7 +29,12 @@ test('Cache works offline, skips redundant downloads and refuses invalid or olde
     calls++
     return snapshot
   }
+  await fs.writeFile(
+    file,
+    JSON.stringify({ checked: Date.now(), data: { ...snapshot, schema: 1, total: 105 } }),
+  )
   await refresh(root, emit, load)
+  assert.deepEqual(events[0], snapshot)
   await refresh(root, emit, load)
   assert.equal(calls, 1)
   assert.deepEqual(events.at(-1), snapshot)

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <title>Vesta</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <dialog open class="prompt" style="top: 30%">
+      <strong>Не удалось запустить Vesta</strong>
+      <p>Интерфейс не загрузился. Попробуй перезапустить приложение.</p>
+      <div class="writer-actions">
+        <button onclick="window.close()">Закрыть</button
+        ><button class="primary" onclick="client.call('restart')">Перезапустить</button>
+      </div>
+    </dialog>
+  </body>
+</html>

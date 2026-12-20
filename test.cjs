@@ -3,8 +3,12 @@ const { test } = require('node:test')
 const { Server, history } = require('./app/server.cjs'),
   path = require('path'),
   fs = require('fs')
-const http = require('http').createServer((req, res) => {
+const requestStarted = Promise.withResolvers()
+const allowReply = Promise.withResolvers()
+const http = require('http').createServer(async (req, res) => {
   if (!req.url.endsWith('/responses')) return res.writeHead(404).end()
+  requestStarted.resolve()
+  await allowReply.promise
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
   const item = {
     id: 'msg_1',
@@ -17,7 +21,14 @@ const http = require('http').createServer((req, res) => {
     { type: 'response.output_item.added', item: { ...item, content: [] } },
     { type: 'response.output_text.delta', delta: 'LOCAL_REPLY' },
     { type: 'response.output_item.done', item },
-    { type: 'response.completed', response: { id: 'r1', output: [item] } },
+    {
+      type: 'response.completed',
+      response: {
+        id: 'r1',
+        output: [item],
+        usage: { input_tokens: 1000, output_tokens: 12, total_tokens: 1012 },
+      },
+    },
   ])
     res.write('event: ' + m.type + '\ndata: ' + JSON.stringify(m) + '\n\n')
   res.end()
@@ -43,11 +54,13 @@ test(
           '/v1"\nwire_api="responses"\n',
       )
     }
+    let compactions = 0
     let finish
     const done = new Promise((r) => (finish = r))
     const [a, b] = ['a', 'b'].map(
       (k) =>
         new Server('codex', path.join(root, k), (m, p) => {
+          if (m === 'item/completed' && p.item.type === 'contextCompaction') compactions++
           if (m === 'turn/completed') finish(p.turn.status)
           if (m === 'error') console.log(p.error.message)
         }),
@@ -55,8 +68,26 @@ test(
     try {
       await Promise.all([a.ready, b.ready])
       const { thread: t } = await a.call('thread/start', { sandbox: 'read-only', approvalPolicy: 'never' })
-      await a.call('turn/start', { threadId: t.id, input: [{ type: 'text', text: 'HELLO_TEST' }] })
+      const { turn } = await a.call('turn/start', {
+        threadId: t.id,
+        input: [{ type: 'text', text: 'HELLO_TEST' }],
+      })
+      await requestStarted.promise
+      try {
+        await a.call('turn/steer', {
+          threadId: t.id,
+          expectedTurnId: turn.id,
+          input: [{ type: 'text', text: 'STEER_TEST' }],
+        })
+      } finally {
+        allowReply.resolve()
+      }
       assert.equal(await done, 'completed')
+      const turns = await a.call('thread/turns/list', { threadId: t.id, itemsView: 'full' })
+      assert.equal(turns.data.length, 1)
+      assert.ok(turns.data[0].items.some((item) =>
+        item.type === 'userMessage' && item.content.some((part) => part.text === 'STEER_TEST'),
+      ))
       await new Promise((r) => {
         a.proc.once('close', r)
         a.close()
@@ -70,12 +101,19 @@ test(
       assert.ok(roll.items.some((item) => item.text === 'HELLO_TEST'))
       const { thread: u } = await b.call('thread/resume', {
         threadId: t.id,
+        config: { model_auto_compact_token_limit: 1 },
         sandbox: 'read-only',
         approvalPolicy: 'never',
       })
       const doneB = new Promise((r) => (finish = r))
       await b.call('turn/start', { threadId: u.id, input: [{ type: 'text', text: 'CONTINUE_TEST' }] })
       assert.equal(await doneB, 'completed')
+      assert.ok(compactions > 0, 'Expected CLI auto-compaction')
+      const before = compactions
+      const compacted = new Promise((r) => (finish = r))
+      await b.call('thread/compact/start', { threadId: u.id })
+      assert.equal(await compacted, 'completed')
+      assert.equal(compactions, before + 1)
       const data = JSON.stringify(
         await b.call('thread/turns/list', { threadId: u.id, itemsView: 'full', sortDirection: 'asc' }),
       )
@@ -95,3 +133,43 @@ test(
     }
   },
 )
+
+test('Shared threads retain labels across accounts without importing missing threads', async () => {
+  const prior = new Map([
+    ['shared', { title: 'Known title', section: 'Project' }],
+    ['other', { title: 'Other' }],
+  ])
+  const server = {
+    call: async () => ({
+      data: [
+        { id: 'shared', preview: 'First message' },
+        { id: 'new', preview: '# Files mentioned by the user:\nfile.png\n## My request:\nFix this' },
+      ],
+    }),
+  }
+  const { index } = await history([server], prior)
+  assert.equal(index.get('shared').title, 'Known title')
+  assert.equal(index.get('shared').section, 'Project')
+  assert.equal(index.get('new').title, 'Fix this')
+  assert.equal(index.has('other'), false)
+})
+
+test('Recent chats follow Codex recency even when another thread was updated later', async () => {
+  const { index, errors } = await history([
+    {
+      call: async (method, params) => {
+        assert.equal(params.sortKey, 'recency_at')
+        return {
+          data: [
+            { id: 'older', updatedAt: 500, recencyAt: 10 },
+            { id: 'recent', updatedAt: 100, recencyAt: 400 },
+            { id: 'legacy', updatedAt: 200 },
+          ],
+        }
+      },
+    },
+  ])
+  assert.deepEqual(errors, [])
+  assert.deepEqual([...index.keys()], ['recent', 'legacy', 'older'])
+  assert.equal(index.get('recent').updatedAt, 100)
+})

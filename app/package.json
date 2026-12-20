@@ -1,16 +1,44 @@
 {
   "name": "vesta",
   "productName": "Vesta",
+  "description": "Клиент для Codex CLI",
+  "author": "excedereo",
   "version": "0.1.0",
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
-    "test": "node --test ../context-test.cjs ../preview-test.cjs ../ratings-test.cjs",
+    "test": "node --test ../cli-test.cjs ../context-test.cjs ../preview-test.cjs ../ratings-test.cjs ../turns-test.cjs ../updates-test.cjs",
     "test:cli": "node ../test.cjs",
+    "test:desktop": "electron ../desktop-test.cjs",
+    "test:release": "electron ../release-test.cjs",
+    "dist:win": "electron-builder --win nsis --x64 --publish never",
     "setup": "install-electron"
   },
   "devDependencies": {
-    "electron": "45.8.2"
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
   },
-  "private": true
+  "overrides": {
+    "semver@7": "7.8.6",
+    "tar@7": "8.1.10",
+    "minimatch@>=7 <11.0.8": "11.0.19",
+    "@electron/asar": "4.3.4"
+  },
+  "private": true,
+  "build": {
+    "appId": "excedereo.Vesta",
+    "directories": { "output": "../dist", "buildResources": "build-resources" },
+    "files": ["*.cjs", "*.js", "*.css", "*.html", "icons.png", "ratings.json", "fonts/**"],
+    "win": { "target": "nsis", "icon": "build-resources/icon.png" },
+    "nsis": {
+      "artifactName": "Vesta-Setup-${version}.${ext}",
+      "oneClick": true,
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false
+    },
+    "publish": [{ "provider": "github", "owner": "excedereo", "repo": "Vesta", "releaseType": "release" }]
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  }
 }

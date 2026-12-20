@@ -1,0 +1,43 @@
+name: Windows release draft
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check release version
+        run: |
+          $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          if ($version -notmatch '^\d+\.\d+\.\d+$' -or $env:GITHUB_REF_NAME -cne "v$version") {
+            throw 'The tag must match the stable version in app/package.json.'
+          }
+      - run: npm ci --omit=peer
+      - run: npm run setup
+      - run: npm test
+      - run: npm run dist:win
+      - run: npm run test:release
+      - name: Create draft with installer and update metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $setup = "../dist/Vesta-Setup-$($tag.Substring(1)).exe"
+          gh release create "$tag" "$setup" "$setup.blockmap" "../dist/latest.yml" --draft --verify-tag --title "Vesta $tag" --generate-notes
