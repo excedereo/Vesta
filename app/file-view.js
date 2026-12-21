@@ -325,5 +325,5 @@ const fileView = (() => {
     await render(1)
   }
 
-  return { card, open, close, current: () => selected && owner === id }
+  return { card, describe, open, close, current: () => selected && owner === id }
 })()

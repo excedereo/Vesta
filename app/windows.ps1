@@ -39,9 +39,10 @@ public static class Desktop {
 $root = [Windows.Automation.AutomationElement]::RootElement
 $any = [Windows.Automation.Condition]::TrueCondition
 $last = ''
+$target = $null
 function Invoke-DesktopAction($a) {
-  $windows = $root.FindAll([Windows.Automation.TreeScope]::Children,$any)
   if ($a.action -eq 'list') {
+    $windows = $root.FindAll([Windows.Automation.TreeScope]::Children,$any)
     return @{windows=@(foreach ($item in $windows) {
       $c=$item.Current
       if ($c.Name -and $c.NativeWindowHandle -and !$c.IsOffscreen) {
@@ -49,19 +50,31 @@ function Invoke-DesktopAction($a) {
       }
     })}
   }
-  $window = $windows | Where-Object { $_.Current.NativeWindowHandle -eq $a.window } | Select-Object -First 1
-  if (!$window -or $window.Current.IsOffscreen) {throw 'Window unavailable'}
   $h = [IntPtr][int]$a.window
   if ($a.action -eq 'inspect') {
     $script:last = ''
-    [void][Desktop]::SetForegroundWindow($h)
-    Start-Sleep -Milliseconds 200
+    $script:target = $null
+    if ($h -eq [IntPtr]::Zero -or [Desktop]::GetAncestor($h,2) -ne $h) {throw 'Window unavailable'}
+    $window = [Windows.Automation.AutomationElement]::FromHandle($h)
+    if (!$window -or $window.Current.IsOffscreen) {throw 'Window unavailable'}
+    if ([Desktop]::GetForegroundWindow() -ne $h) {
+      [void][Desktop]::SetForegroundWindow($h)
+      Start-Sleep -Milliseconds 200
+    }
+  } else {
+    $window = $script:target
+    if (!$window -or $window.Current.NativeWindowHandle -ne $a.window) {throw 'Inspect this window first'}
+    if ($a.action -eq 'snapshot') {Start-Sleep -Milliseconds 60}
   }
-  if ($a.action -notin 'inspect','click' -and [Desktop]::GetForegroundWindow() -ne $h) {throw "Focus changed. Inspect and click the window first."}
-  $r = [Drawing.Rectangle]::new($window.Current.BoundingRectangle.X,$window.Current.BoundingRectangle.Y,
-      $window.Current.BoundingRectangle.Width,$window.Current.BoundingRectangle.Height)
+  $activate = $a.action -eq 'click' -and !$a.requireFocus
+  if ($a.action -ne 'inspect' -and !$activate -and [Desktop]::GetForegroundWindow() -ne $h) {throw "Focus changed. Inspect and click the window first."}
+  $current = $window.Current
+  if ($current.IsOffscreen) {throw 'Window unavailable'}
+  $bounds = $current.BoundingRectangle
+  $r = [Drawing.Rectangle]::new($bounds.X,$bounds.Y,$bounds.Width,$bounds.Height)
   $stamp = "$h $r"
-  if ($a.action -eq 'inspect') {
+  if ($a.action -ne 'inspect' -and $last -ne $stamp) {throw 'Inspect this window first'}
+  if ($a.action -in 'inspect','snapshot') {
     if ($r.Width -lt 1 -or $r.Height -lt 1 -or $r.Width*$r.Height -gt 20000000) {throw 'Invalid window size'}
     $bmp = [Drawing.Bitmap]::new($r.Width,$r.Height)
     $g = [Drawing.Graphics]::FromImage($bmp)
@@ -73,6 +86,9 @@ function Invoke-DesktopAction($a) {
       $bmp.Save($stream,[Drawing.Imaging.ImageFormat]::Jpeg)
       $image = [Convert]::ToBase64String($stream.ToArray())
     } finally { $g.Dispose(); $bmp.Dispose(); $stream.Dispose() }
+    if ($a.action -eq 'snapshot') {
+      return @{ok=$true;image=$image;width=$r.Width;height=$r.Height}
+    }
     $walker = [Windows.Automation.TreeWalker]::ControlViewWalker
     $queue = [Collections.Queue]::new()
     $queue.Enqueue($window)
@@ -93,9 +109,9 @@ function Invoke-DesktopAction($a) {
       } catch {}
     })
     $script:last=$stamp
+    $script:target=$window
     return @{image=$image;controls=$controls;width=$r.Width;height=$r.Height}
   }
-  if ($last -ne $stamp) {throw 'Inspect this window first'}
   if ($a.action -eq 'type') {
     if ($a.text -isnot [string] -or $a.text.Length -gt 2000) {throw 'Invalid text'}
     [Desktop]::Type($h,$a.text)
@@ -108,7 +124,7 @@ function Invoke-DesktopAction($a) {
       if ($null -eq $x -or $null -eq $y -or $x -lt 0 -or $y -lt 0 -or $x -ge $r.Width -or $y -ge $r.Height) {throw 'Outside window'}
     }
     Test-Point $a.x $a.y
-    [Desktop]::Move($h,($r.X+$a.x),($r.Y+$a.y),($a.action -eq 'click'))
+    [Desktop]::Move($h,($r.X+$a.x),($r.Y+$a.y),$activate)
     switch ($a.action) {
       click { [Desktop]::Mouse(6,0) }
       double { [Desktop]::Mouse(6,0); [Desktop]::Move($h,($r.X+$a.x),($r.Y+$a.y),$false); [Desktop]::Mouse(6,0) }

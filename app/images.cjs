@@ -72,9 +72,9 @@ function assign(key, owner) {
   if (item) item.owner = owner
 }
 
-function markdownPictures(text, owner) {
-  const pictures = {}
+function markdownPictures(text, owner, pictures = {}) {
   for (const [markup, , file] of (text || '').matchAll(/!\[([^\]\n]*)\]\(((?:[^()\n]|\([^()\n]*\))+)\)/g)) {
+    if (Object.hasOwn(pictures, markup)) continue
     let target = file.trim().replace(/^<(.+)>$/, '$1')
     if (!/^file:/i.test(target)) {
       try {
@@ -85,6 +85,22 @@ function markdownPictures(text, owner) {
     if (src) pictures[markup] = src
   }
   return pictures
+}
+
+function streamPictures(job, id, delta) {
+  if (!job.imageLines?.has(id) && !delta.includes('!')) return
+  job.imageLines ??= new Map()
+  const state = job.imageLines.get(id) || { line: '', pictures: {} }
+  const value = state.line + delta
+  const last = value.slice(value.lastIndexOf('\n') + 1)
+  const start = last.indexOf('!')
+  state.line = start < 0 ? '' : last.slice(start)
+  const previous = Object.keys(state.pictures).length
+  if (delta.includes(')') && value.includes('![')) markdownPictures(value, job.threadId, state.pictures)
+  const count = Object.keys(state.pictures).length
+  if (state.line || count) job.imageLines.set(id, state)
+  else job.imageLines.delete(id)
+  if (count !== previous) return state.pictures
 }
 
 function prepareImages(items, attachments, append = false, owner, running) {
@@ -133,6 +149,7 @@ module.exports = {
   serve,
   userMessage,
   markdownPictures,
+  streamPictures,
   prepareImages,
   forget: (key) => previews.delete(key),
 }

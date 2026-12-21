@@ -94,10 +94,11 @@ async function showStop(stop) {
 }
 
 function listen(job, pipe, interrupt) {
-  let worker, hide, pending, timer, stopped = false
+  let worker, hide, pending, timer, inspected, stopped = false
   const sockets = new Set()
   function release() {
     clearTimeout(timer)
+    inspected = null
     if (owner === job) owner = null
     hide?.()
     hide = null
@@ -153,15 +154,47 @@ function listen(job, pipe, interrupt) {
           job.send('desktopEnd')
           return reply({ok:true})
         }
+        const batch = args.action === 'clicks'
+        const capture = args.snapshot === true && ['click','double','clicks'].includes(args.action)
+        if (batch) {
+          if (!inspected || inspected.window !== args.window) return reply({error:'Inspect this window first'})
+          if (!Array.isArray(args.points) || args.points.length < 2 || args.points.length > 12 ||
+              args.points.some(p => !Number.isInteger(p?.x) || !Number.isInteger(p?.y) ||
+                p.x < 0 || p.y < 0 || p.x >= inspected.width || p.y >= inspected.height))
+            return reply({error:'Expected 2-12 points inside the inspected window'})
+        }
+        if (args.action === 'inspect') inspected = null
+        let completed = 0, capturing = false
+        const send = () => {
+          if (stopped || socket.destroyed || !worker) return release()
+          const command = capturing ? {action:'snapshot', window:args.window}
+            : batch ? {action:'click', window:args.window, requireFocus:true,
+              x:args.points[completed].x, y:args.points[completed].y}
+            : args
+          worker.stdin.write(JSON.stringify(command) + '\n')
+        }
+        // Keep only one action in flight so Esc can discard the rest of the batch.
         pending = result => {
+          if (!result.error && !capturing) {
+            if (args.action === 'inspect')
+              inspected = {window:args.window, width:result.width, height:result.height}
+            if (batch || capture) completed++
+            if (batch && completed < args.points.length) return send()
+            if (capture) {
+              capturing = true
+              return send()
+            }
+          }
           pending = null
           clearTimeout(timer)
+          if (batch || capture) result.completed = completed
+          if (capturing && result.error) result.error = 'Clicks sent. Snapshot unavailable: ' + result.error
           reply(result)
         }
         if (!worker) await launch()
         if (stopped) return
         timer = setTimeout(release,15000)
-        worker.stdin.write(line + '\n')
+        send()
       } catch {
         release()
         if (!socket.writableEnded) reply({error:'Cannot start desktop'})

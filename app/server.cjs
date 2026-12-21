@@ -3,8 +3,9 @@ const path = require('node:path')
 const fs = require('node:fs'),
   readline = require('node:readline')
 class Server {
-  constructor(exe, home, notify = () => {}) {
+  constructor(exe, home, notify = () => {}, keyring = false) {
     this.home = home
+    this.keyring = keyring
     fs.mkdirSync(home, { recursive: true })
     const env = { ...process.env, CODEX_HOME: home }
     for (const key of [
@@ -15,7 +16,9 @@ class Server {
       'ELECTRON_RUN_AS_NODE',
     ])
       delete env[key]
-    this.proc = spawn(exe, ['app-server'], {
+    const args = ['app-server']
+    if (keyring) args.push('-c', 'cli_auth_credentials_store="keyring"')
+    this.proc = spawn(exe, args, {
       env,
       cwd: home,
       windowsHide: true,

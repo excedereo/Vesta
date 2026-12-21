@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
+const { sharedIndex, sharedPage } = require('./app/shared-history.cjs')
 const { Server, history } = require('./app/server.cjs'),
   path = require('path'),
   fs = require('fs')
@@ -119,6 +120,21 @@ test(
       )
       assert.equal(u.id, t.id)
       for (const text of ['HELLO_TEST', 'CONTINUE_TEST', 'LOCAL_REPLY']) assert.ok(data.includes(text))
+      const shared = path.join(root, 'shared')
+      const source = (await sharedIndex(idx, a.home, [b.home], shared)).get(t.id)
+      assert.equal(source.home, b.home)
+      const ids = []
+      let cursor
+      do {
+        const page = sharedPage(source, t.id, cursor, 1)
+        ids.push(page.data[0].id)
+        cursor = page.nextCursor
+      } while (cursor)
+      assert.deepEqual(ids.reverse(), JSON.parse(data).data.map(turn => turn.id))
+      const unrelated = path.join(shared, 'different.jsonl')
+      fs.writeFileSync(unrelated, '')
+      const other = new Map([[t.id, { path: unrelated }]])
+      assert.notEqual((await sharedIndex(other, a.home, [b.home], shared)).get(t.id)?.home, b.home)
     } finally {
       await Promise.all(
         [a, b].map((server) =>

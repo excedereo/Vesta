@@ -39,6 +39,7 @@ function row(parent, text, action) {
 const esc = (s) =>
   String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 const paths = {
+  eye: 'M2 12Q12 -3 22 12Q12 27 2 12ZM9 12a3 3 0 1 1 6 0a3 3 0 1 1-6 0',
   slides: 'M6 3H18M5 7H19Q22 7 22 10V18Q22 21 19 21H5Q2 21 2 18V10Q2 7 5 7Z',
   archive: 'M3 4H21V9H3ZM5 9V20H19V9M10 13H14',
   grid: 'M3 4H21V20H3ZM3 10H21M9 10V20M3 15H21',
@@ -627,6 +628,8 @@ function tools() {
     '<button id="computer" data-action="computer">' +
     I('monitor') +
     '</button>' +
+    '<button id="preview-toggle" aria-controls="draft-preview" aria-pressed="' + previewEnabled +
+    '" aria-label="Предпросмотр Markdown" title="Предпросмотр Markdown (Ctrl+Shift+M)">' + I('eye') + '</button>' +
     gap +
     '<button id="model" ' +
     (m?.efforts.length ? 'popovertarget="reasoning" aria-haspopup="dialog"' : 'data-action="model"') +
@@ -651,8 +654,9 @@ function tools() {
     '</button>'
   renderFast(m)
   $('.tools')
-    .querySelectorAll('button:not(#send):not(#stop):not([data-action=attach])')
+    .querySelectorAll('button:not(#send):not(#stop):not(#preview-toggle):not([data-action=attach])')
     .forEach((b) => (b.disabled = loading || running || inactive))
+  $('#preview-toggle').onclick = togglePreview
   fileList()
   usage()
   sync()
@@ -961,24 +965,57 @@ function usage() {
   if (refocus) button.focus({ preventScroll: true })
 }
 
-function inline(s) {
+function inline(s, pictures, streaming) {
+  if (s.includes('\n')) {
+    const lines = s.split(/\r?\n/)
+    return lines.map((line, i) => inline(line, pictures, streaming && i === lines.length - 1)).join('\n')
+  }
   const pattern =
-    /\x60([^\x60\n]+)\x60|\[([^\]\n]+)\]\(((?:[^()\n]|\([^()\n]*\))+)\)|https?:\/\/[^\s<>"\x60]+/gi
-  const plain = (value) => esc(value).replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+    /\x60([^\x60\n]*)\x60|!?\[([^\]\n]*)\]\(((?:[^()\n]|\([^()\n]*\))+)\)|https?:\/\/[^\s<>"\x60*]+|\*\*|~~|\*|\x60/gi
+  const tags = { '**': 'b', '*': 'em', '~~': 's' }
+  const open = []
   let result = '',
     pos = 0
   for (const match of s.matchAll(pattern)) {
-    result += plain(s.slice(pos, match.index))
+    result += esc(s.slice(pos, match.index))
     const [raw, code, label, target] = match
     pos = match.index + raw.length
-    if (code) {
+    if (code !== undefined) {
       result += '<code>' + esc(code) + '</code>'
+      continue
+    }
+    if (raw === '\x60') {
+      if (streaming) {
+        result += '<code>' + esc(s.slice(pos)) + '</code>'
+        pos = s.length
+        break
+      }
+      result += raw
+      continue
+    }
+    if (tags[raw]) {
+      if (open.at(-1)?.marker === raw) {
+        result += '</' + tags[raw] + '>'
+        open.pop()
+      } else if (streaming && pos === s.length) {
+        // A delimiter can arrive one character at a time.
+        continue
+      } else if (!s[pos] || /\s/.test(s[pos]) || open.some(frame => frame.marker === raw)) {
+        result += raw
+      } else {
+        open.push({ marker: raw, start: result.length })
+        result += '<' + tags[raw] + '>'
+      }
+      continue
+    }
+    if (raw.startsWith('!') && Object.hasOwn(pictures, raw)) {
+      result += picture(pictures[raw], label || 'Изображение', 'answer-image', target.trim().replace(/^<(.+)>$/, '$1'))
       continue
     }
     let url = target ? target.trim().replace(/^<(.+)>$/, '$1') : raw.replace(/[.,;:!?»]+$/, '')
     if (!target && url.endsWith(')') && url.split(')').length > url.split('(').length) url = url.slice(0, -1)
     if (!/^(?:https?:\/\/|file:\/\/\/|[a-z]:[\\/])/i.test(url)) {
-      result += plain(raw)
+      result += esc(raw)
       continue
     }
     const local = !/^https?:/i.test(url)
@@ -989,11 +1026,17 @@ function inline(s) {
       esc(local ? 'Просмотреть · ' + url : url) +
       '">' +
       (local ? I('file') : '') +
-      plain(label || url) +
+      esc(label || url).replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>') +
       '</a>'
     if (!target) result += esc(raw.slice(url.length))
   }
-  return result + plain(s.slice(pos))
+  result += esc(s.slice(pos))
+  for (const { marker, start } of open.reverse()) {
+    const tag = tags[marker]
+    if (streaming) result += '</' + tag + '>'
+    else result = result.slice(0, start) + marker + result.slice(start + tag.length + 2)
+  }
+  return result
 }
 function picture(src, name, kind, url = '') {
   return (
@@ -1051,17 +1094,8 @@ function tableBlock(text, format, paragraph) {
   }
   return html + (start < lines.length ? paragraph(lines.slice(start).join('\n')) : '')
 }
-function markdown(s, pictures = {}) {
-  const format = (text) =>
-    text
-      .split(/(\x60[^\x60\n]*\x60|!\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))+\))/g)
-      .map((part) =>
-        Object.hasOwn(pictures, part)
-          ? picture(pictures[part], part.slice(2, part.indexOf(']')) || 'Изображение', 'answer-image',
-              part.slice(part.indexOf('](') + 2, -1).trim().replace(/^<(.+)>$/, '$1'))
-          : inline(part),
-      )
-      .join('')
+function markdown(s, pictures = {}, streaming = false) {
+  const format = (value) => inline(value, pictures, streaming)
   return s
     .split('\x60\x60\x60')
     .map((part, i) => {
@@ -1076,15 +1110,14 @@ function markdown(s, pictures = {}) {
             if (cards.some(Boolean))
               return lines.map((line, i) => cards[i] || '<p>' + format(line) + '</p>').join('')
           }
-          if (/^[-*] /m.test(x) && x.split('\n').every((l) => /^[-*] /.test(l)))
-            return (
-              '<ul>' +
-              x
-                .split('\n')
-                .map((l) => '<li>' + format(l.slice(2)) + '</li>')
-                .join('') +
-              '</ul>'
-            )
+          const lines = x.split(/\r?\n/)
+          const list = lines.every(l => /^[-*] /.test(l)) ? 'ul' :
+            lines.every(l => /^\d+\. /.test(l)) ? 'ol' : null
+          if (list)
+            return '<' + list + '>' + lines.map(l => '<li>' + format(l.slice(l.indexOf(' ') + 1)) + '</li>').join('') +
+              '</' + list + '>'
+          if (lines.every(l => /^> ?/.test(l)))
+            return '<blockquote>' + lines.map(l => format(l.replace(/^> ?/, ''))).join('<br>') + '</blockquote>'
           return (
             '<p>' +
             format(x)
@@ -1096,6 +1129,86 @@ function markdown(s, pictures = {}) {
         .join('')
     })
     .join('')
+}
+// Patch the open block in place so a growing table keeps its scroll position.
+function patchMarkdown(parent, content, animate, fixed = 0) {
+  let node = parent.childNodes[fixed]
+  for (const next of [...content.childNodes]) {
+    const after = node?.nextSibling
+    if (node?.isEqualNode(next)) {
+      node = after
+      continue
+    }
+    if (next.nodeType === Node.TEXT_NODE && (node?.nodeType === Node.TEXT_NODE || node?.classList?.contains('md-flow'))) {
+      const before = node.textContent
+      if (animate && next.data.length > before.length && next.data.startsWith(before)) {
+        let flow = node
+        if (node.nodeType === Node.TEXT_NODE) {
+          flow = document.createElement('span')
+          flow.className = 'md-flow'
+          node.replaceWith(flow)
+          flow.append(node)
+        }
+        const addition = document.createElement('span')
+        addition.textContent = next.data.slice(before.length)
+        flow.append(addition)
+        addition.animate([{ opacity: 0.18 }, { opacity: 1 }], { duration: 170, easing: 'ease-out' })
+          .finished.then(() => {
+            const previous = addition.previousSibling
+            if (previous?.nodeType === Node.TEXT_NODE) {
+              previous.appendData(addition.textContent)
+              addition.remove()
+            } else addition.replaceWith(addition.textContent)
+            if (!flow.childElementCount) flow.replaceWith(flow.textContent)
+          }).catch(() => {})
+      } else if (!animate || before !== next.data) node.replaceWith(next)
+    } else if (node?.nodeType === Node.ELEMENT_NODE && node.nodeName === next.nodeName &&
+      node.attributes.length === next.attributes.length &&
+      [...node.attributes].every(a => next.getAttribute(a.name) === a.value)) {
+      patchMarkdown(node, next, animate)
+    } else if (node) node.replaceWith(next)
+    else parent.append(next)
+    node = after
+  }
+  while (node) {
+    const after = node.nextSibling
+    node.remove()
+    node = after
+  }
+}
+function markdownStream(body) {
+  const template = document.createElement('template')
+  const pictures = {}
+  let tail = '', fixed = 0
+  function draw(html, animate) {
+    template.innerHTML = html
+    patchMarkdown(body, template.content, animate, fixed)
+  }
+  return {
+    pictures,
+    append(delta, animate) {
+      tail += delta
+      // Paragraphs and closed fences can no longer change with the next token.
+      let cut = 0, fenced = false
+      for (const token of tail.matchAll(/\x60{3}|\r?\n[ \t]*\r?\n/g)) {
+        if (token[0] === '\x60\x60\x60') {
+          fenced = !fenced
+          cut = fenced ? token.index : token.index + 3
+        } else if (!fenced) cut = token.index + token[0].length
+      }
+      if (cut) {
+        draw(markdown(tail.slice(0, cut), pictures), animate)
+        fixed = body.childNodes.length
+        tail = tail.slice(cut)
+      }
+      if (tail) draw(markdown(tail, pictures, true), animate)
+    },
+    finish(value, pictures) {
+      fixed = 0
+      tail = ''
+      draw(markdown(value, pictures), false)
+    },
+  }
 }
 function counts(list) {
   let a = 0,
@@ -1222,6 +1335,10 @@ function fileRow(c, i) {
     'file',
   )
 }
+function draftHTML(value) {
+  const html = markdown(value)
+  return /<(?:b|em|s|a|code|pre|ul|ol|blockquote|button|table)\b/.test(html) ? html : esc(value).replaceAll('\n', '<br>')
+}
 function userMessageHTML(value, files = []) {
   const attachments = files
     .map((f) => {
@@ -1234,13 +1351,13 @@ function userMessageHTML(value, files = []) {
     .join('')
   return (
     (attachments ? '<div class="message-files">' + attachments + '</div>' : '') +
-    (value ? '<div class="mine">' + esc(value) + '</div>' : '')
+    (value ? '<div class="mine">' + draftHTML(value) + '</div>' : '')
   )
 }
 const viewer = $('#image-viewer')
 viewer.onclick = () => viewer.close()
 viewer.onclose = () => viewer.querySelector('img').removeAttribute('src')
-$('#content').addEventListener('click', (event) => {
+function openMessageLink(event) {
   const link = event.target.closest('.chat-link, .file-card')
   if (link) {
     event.preventDefault()
@@ -1253,7 +1370,10 @@ $('#content').addEventListener('click', (event) => {
   const img = button?.querySelector('img')
   if (!img) return
   fileView.open(button.dataset.url, img.src, img.alt)
-})
+}
+$('#content').addEventListener('click', openMessageLink)
+$('#draft-preview').addEventListener('click', openMessageLink)
+$('#attachments').addEventListener('click', openMessageLink)
 function enlargeImage(img) {
   const full = viewer.querySelector('img')
   full.src = img.src
@@ -1782,16 +1902,16 @@ document.addEventListener('drop', (event) => {
 function fileList() {
   updateSend()
   $('#attachments').innerHTML = files
-    .map((f, i) =>
-      btn(
-        'remove:' + i,
-        (f.src ? '<img class="draft-image" src="' + esc(f.src) + '" alt="' + esc(f.name) + '">' : I('file')) +
-          '<span class="clip" title="' + esc(f.name) + '">' +
-          esc(f.name) +
-          '</span>' +
-          I('x'),
-      ),
-    )
+    .map((f, i) => {
+      const url = f.path ? encodeURI(f.path) : ''
+      const type = fileView.describe(f.name)
+      const open = f.src ? picture(f.src, f.name, 'draft-image', url) :
+        '<button class="chat-link" data-url="' + esc(url) + '" title="' + esc(f.name) + '">' +
+        type.tile + '<span class="file-description"><b class="clip">' + esc(f.name) +
+        '</b><small>' + type.label + '</small></span></button>'
+      return '<div class="draft-file">' + open + '<button data-action="remove:' + i +
+        '" title="Убрать" aria-label="Убрать ' + esc(f.name) + '">' + I('x') + '</button></div>'
+    })
     .join('')
 }
 function showLimits(b) {
@@ -2155,6 +2275,7 @@ async function act(k, b) {
       break
     case 'suggest':
       text.value = +v ? 'Составь план работы над ' : 'Разбери этот код и объясни '
+      text.oninput()
       text.focus()
       break
     case 'attach':
@@ -2318,6 +2439,33 @@ async function compactNow() {
   running = null
   tools()
 }
+const draftPreview = $('#draft-preview')
+let previewEnabled = getPref('markdownPreview', false)
+let previewFrame = 0
+function refreshPreview() {
+  cancelAnimationFrame(previewFrame)
+  if (!previewEnabled || !text.value.trim() || !commands.hidden) {
+    draftPreview.hidden = true
+    draftPreview.replaceChildren()
+    return
+  }
+  previewFrame = requestAnimationFrame(() => {
+    const atEnd = !draftPreview.hidden &&
+      draftPreview.scrollHeight - draftPreview.clientHeight - draftPreview.scrollTop < 8
+    const template = document.createElement('template')
+    template.innerHTML = draftHTML(text.value)
+    patchMarkdown(draftPreview, template.content, false)
+    draftPreview.hidden = false
+    if (atEnd && text.selectionEnd === text.value.length) draftPreview.scrollTop = draftPreview.scrollHeight
+  })
+}
+function togglePreview() {
+  previewEnabled = !previewEnabled
+  pref('markdownPreview', previewEnabled)
+  $('#preview-toggle').setAttribute('aria-pressed', String(previewEnabled))
+  refreshPreview()
+  text.focus({ preventScroll: true })
+}
 text.oninput = (event) => {
   if (!event) updateSend()
   else if (running) {
@@ -2326,9 +2474,16 @@ text.oninput = (event) => {
     if (sendButton && sendButton.hidden !== hidden) sendButton.hidden = hidden
   }
   if (!commands.hidden || text.value.startsWith('/')) commandList()
+  if (previewEnabled) refreshPreview()
 }
 text.onkeydown = (e) => {
   if (e.isComposing) return
+  if ((e.ctrlKey && e.shiftKey && e.code === 'KeyM') || (e.key === 'Escape' && !draftPreview.hidden)) {
+    e.preventDefault()
+    e.stopPropagation()
+    if (!e.repeat) togglePreview()
+    return
+  }
   if (!commands.hidden) {
     const rows = commands.children
     if (e.key === 'Escape') {
@@ -2427,21 +2582,8 @@ function startTimeline(mine = null, compacting = false) {
     const pin = visible && chatFeed.scrollHeight - chatFeed.scrollTop - chatFeed.clientHeight < 80
     const body = streamBody
     if (!body) return
-    const span = document.createElement('span')
-    span.textContent = deltaBuffer
+    body.stream.append(deltaBuffer, visible && !reduceMotion.matches)
     deltaBuffer = ''
-    body.append(span)
-    if (visible && !reduceMotion.matches)
-      span
-        .animate([{ opacity: 0.12 }, { opacity: 1 }], { duration: 205, easing: 'ease-out' })
-        .finished.then(() => {
-          if (span.previousSibling?.nodeType === Node.TEXT_NODE) {
-            span.previousSibling.appendData(span.textContent)
-            span.remove()
-          } else span.replaceWith(span.textContent)
-        })
-        .catch(() => {})
-    else span.replaceWith(span.textContent)
     if (pin) bottom()
   }
 
@@ -2473,7 +2615,8 @@ function startTimeline(mine = null, compacting = false) {
   function messageBody(key) {
     if (!messageBodies.has(key)) {
       const body = document.createElement('div')
-      body.className = 'liveText incoming'
+      body.className = 'reply incoming'
+      body.stream = markdownStream(body)
       messageBodies.set(key, body)
       addLive(body)
     }
@@ -2506,6 +2649,7 @@ function startTimeline(mine = null, compacting = false) {
       }
     } else if (type === 'delta') {
       const body = messageBody(data.id)
+      if (data.pictures) Object.assign(body.stream.pictures, data.pictures)
       if (streamBody !== body) {
         flushText()
         streamBody = body
@@ -2524,8 +2668,7 @@ function startTimeline(mine = null, compacting = false) {
       }
       if (data.text) {
         const body = messageBody(data.id)
-        body.classList.replace('liveText', 'reply')
-        body.innerHTML = markdown(data.text, data.pictures)
+        body.stream.finish(data.text, data.pictures)
       }
       streamBody = null
       updateProgress()
@@ -2912,6 +3055,10 @@ function manageAccounts() {
       '</small></div></div><div class="profile-options profile-limits" popover></div>'
     cards.append(card)
     const head = card.firstChild
+    if (x.needsProtection) {
+      const protect = managerAction(head.querySelector('.who'), 'Защитить вход', () => login(x.id), 'protect-login')
+      protect.title = 'Войди повторно, чтобы перенести авторизацию в защищённое хранилище Windows'
+    }
     if (selected && !inactive) {
       const current = document.createElement('span')
       current.className = 'current-label'
@@ -3007,7 +3154,6 @@ function manageAccounts() {
 let systemAvailable = false
 async function enter(data) {
   const switching = switchView.open && !inactive
-  const previous = currentChat()
   closeManager()
   $('#auth').close()
   profiles = data.profiles
@@ -3066,11 +3212,7 @@ async function enter(data) {
     tools()
   }
   const next = currentChat()
-  if (
-    switching &&
-    !historyToken &&
-    (!id || (next && previous && next.updatedAt != null && next.updatedAt === previous.updatedAt))
-  ) {
+  if (switching && !id) {
     restoreSelection()
     nav()
     header()
@@ -3233,7 +3375,7 @@ async function signIn(button, key) {
   const label = document.createElement('span')
   label.className = 'pending-label'
   label.setAttribute('role', 'status')
-  label.textContent = key ? 'Входим…' : 'Открываем браузер…'
+  label.textContent = key ? 'Входим…' : 'Открываем приватное окно…'
   button.append(label)
   button.setAttribute('aria-busy', 'true')
   try {
@@ -3273,7 +3415,10 @@ async function login(key) {
   clearTimeout(copyTimer)
   copyLogin.disabled = true
   copyLabel.textContent = 'Скопировать ссылку'
-  loginHint.textContent = defaultHint
+  const saved = profiles.find((x) => x.id === key)
+  loginHint.textContent = saved?.needsProtection
+    ? 'Войди как ' + saved.email + ' в приватном окне. Codex сохранит вход в защищённом хранилище Windows.'
+    : defaultHint
   $('#auth').showModal()
   let opened
   try {
@@ -3286,7 +3431,7 @@ async function login(key) {
   copyLogin.disabled = false
   if (!opened)
     loginHint.textContent =
-      'Не удалось открыть браузер. Скопируй ссылку и открой её вручную на этом компьютере.'
+      'Не удалось открыть приватное окно. Скопируй ссылку и открой её в приватном окне на этом компьютере.'
   if (signing) signing.querySelector('.pending-label').textContent = 'Ждём входа…'
 }
 async function boot() {
@@ -3473,7 +3618,12 @@ client.on(async (type, data) => {
     if (pop.querySelector('.model-menu')) renderComparisons()
   }
   if (type === 'log') $('pre').textContent += data + '\n'
-  if (type === 'signed') await enter(data)
+  if (type === 'signed') {
+    const account = data.profiles.find((x) => x.id === data.active)
+    await enter(data)
+    if (account?.needsProtection) error('Вход выполнен, но Codex оставил файл авторизации. Проверь настройки хранилища.')
+    else if (account?.keyring) toast('Вход сохранён в защищённом хранилище')
+  }
   if (type === 'failure') {
     $('#auth').close()
     resetLogin()

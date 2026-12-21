@@ -2,6 +2,18 @@ const fs = require('node:fs')
 const { userMessage } = require('./images.cjs')
 const path = require('node:path')
 const { createInterface } = require('node:readline')
+const { createZstdDecompress } = require('node:zlib')
+
+// Codex can compress idle sessions while an older index still points at the .jsonl.
+async function transcriptPath(file) {
+  if (!file?.endsWith('.jsonl') && !file?.endsWith('.jsonl.zst')) return null
+  try {
+    return await fs.promises.realpath(file)
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+    return fs.promises.realpath(file.endsWith('.zst') ? file.slice(0, -4) : file + '.zst')
+  }
+}
 
 function message(event) {
   const item = event.item
@@ -29,18 +41,24 @@ function appendMessage(items, item, phase) {
 
 async function metadata(file, root, withItems = false, stale = () => false) {
   const data = { items: [], tokens: {}, usage: null }
-  if (!file?.endsWith('.jsonl') || !root) return data
+  if (!root) return data
   const legacy = []
-  let input
+  let input, stream
   let previous = 0
   let turn
   try {
-    const source = await fs.promises.realpath(file)
+    const source = await transcriptPath(file)
+    if (!source) return data
     const relative = path.relative(await fs.promises.realpath(root), source)
     if (relative.startsWith('..') || path.isAbsolute(relative)) return data
 
     if (stale()) return data
-    input = fs.createReadStream(source)
+    stream = fs.createReadStream(source)
+    input = stream
+    if (source.endsWith('.zst')) {
+      input = stream.pipe(createZstdDecompress())
+      stream.on('error', (error) => input.destroy(error))
+    }
     const lines = createInterface({ input, crlfDelay: Infinity })
     for await (const line of lines) {
       if (stale()) return data
@@ -83,9 +101,10 @@ async function metadata(file, root, withItems = false, stale = () => false) {
     if (!['ENOENT', 'EACCES', 'EPERM'].includes(error.code)) throw error
   } finally {
     input?.destroy()
+    stream?.destroy()
   }
   if (!data.items.length) data.items = legacy
   return data
 }
 
-module.exports = { metadata }
+module.exports = { metadata, transcriptPath }

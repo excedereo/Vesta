@@ -34,6 +34,16 @@ test('Read messages and usage from the same session, including a partial final l
   assert.deepEqual(await metadata(file, nested, true), { items: [], tokens: {}, usage: null })
 })
 
+test('compressed sessions work with both compressed and outdated transcript paths', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vesta-compressed-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const file = path.join(root, 'thread.jsonl')
+  const data = JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'shared' } })
+  await fs.writeFile(file + '.zst', require('node:zlib').zstdCompressSync(data))
+  for (const name of [file, file + '.zst'])
+    assert.deepEqual((await metadata(name, root, true)).items, [{ user: true, text: 'shared' }])
+})
+
 test('local history keeps progress out of answers and preserves unmarked messages', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vesta-notes-'))
   t.after(() => fs.rm(root, { recursive: true, force: true }))

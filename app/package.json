@@ -3,11 +3,11 @@
   "productName": "Vesta",
   "description": "Клиент для Codex CLI",
   "author": "excedereo",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
-    "test": "node --test ../cli-test.cjs ../context-test.cjs ../preview-test.cjs ../ratings-test.cjs ../turns-test.cjs ../updates-test.cjs",
+    "test": "node --test ../cli-test.cjs ../context-test.cjs ../login-test.cjs ../preview-test.cjs ../ratings-test.cjs ../turns-test.cjs ../updates-test.cjs",
     "test:cli": "node ../test.cjs",
     "test:desktop": "electron ../desktop-test.cjs",
     "test:windows": "electron ../windows-test.cjs",

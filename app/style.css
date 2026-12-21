@@ -1236,20 +1236,34 @@ dialog[open] h2::before {
   .reply {
     overflow-wrap: anywhere;
   }
-  .reply p {
+  :is(.mine, .reply) p {
     margin: 10px 0;
   }
-  .reply b {
+  :is(.mine, .reply) b {
     font-weight: 600;
   }
-  .reply ul {
+  :is(.mine, .reply) :is(ul, ol) {
     margin: 8px 0 14px;
     padding-left: 22px;
   }
 
-  .reply li::marker {
+  :is(.mine, .reply) li::marker {
     color: #aaa;
   }
+  :is(.mine, .reply) blockquote {
+    margin: 10px 0;
+    padding-left: 12px;
+    border-left: 3px solid #65daca80;
+  }
+  :is(.mine, .reply) pre {
+    background: #141414;
+    color: #dedede;
+    padding: 11px 14px;
+    border-radius: 10px;
+    margin: 10px 0;
+  }
+  :is(.mine, #draft-preview) > :first-child { margin-top: 0 }
+  :is(.mine, #draft-preview) > :last-child { margin-bottom: 0 }
   .table-scroll {
     max-width: 100%;
     overflow: auto;
@@ -1904,11 +1918,6 @@ dialog[open] h2::before {
       monospace;
     color: #ddd;
   }
-  .liveText {
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    margin-top: 12px;
-  }
   .work {
     margin: 0;
   }
@@ -2142,6 +2151,17 @@ body:has(main:not([hidden])) {
     display: block;
     font-size: 12px;
     margin-top: 2px;
+  }
+  .protect-login {
+    margin-top: 3px;
+    padding: 0;
+    background: transparent;
+    color: var(--accent);
+    font-size: 12px;
+  }
+  .protect-login:hover {
+    background: transparent;
+    text-decoration: underline;
   }
   .current-label,
   .card-switch {
@@ -3029,6 +3049,23 @@ body:has(main:not([hidden])) {
   #box {
     position: relative;
   }
+  #draft-preview {
+    font: 400 13.5px/1.65 'Onest', sans-serif;
+    max-height: min(220px, 26vh);
+    overflow: auto;
+    margin: 0 0 9px;
+    background: #202020;
+    padding: 10px 13px;
+    border-radius: 11px;
+    scrollbar-width: thin;
+    scrollbar-color: #494949 transparent;
+  }
+  #box:has(textarea:placeholder-shown) #preview-toggle { display: none }
+  #preview-toggle { color: #aaa }
+  #preview-toggle[aria-pressed=true] { color: var(--accent) }
+  #box:has(#draft-preview:not([hidden])) :is(#attachments, textarea) {
+    max-height: min(135px, 15vh);
+  }
   #send,
   #stop {
     display: grid;
@@ -3194,7 +3231,6 @@ body:has(main:not([hidden])) {
   #attachments:not(:empty) {
     margin-bottom: 8px;
   }
-  #attachments button:not(:has(img)),
   .message-files .file-chip {
     display: inline-flex;
     align-items: center;
@@ -3206,34 +3242,51 @@ body:has(main:not([hidden])) {
     color: #e8e8e8;
     text-decoration: none;
   }
-  #attachments button:not(:has(img)):hover,
   .message-files .file-chip:hover {
     background: #ffffff18;
     text-decoration: none;
   }
-  #attachments .file,
   .message-files .file-chip .file {
     color: var(--a);
     flex-shrink: 0;
   }
-  #attachments button:has(img) {
+  .draft-file {
     position: relative;
-    padding: 0;
-    gap: 0;
+    max-width: min(100%, 240px);
   }
-  #attachments button:has(img) span {
-    display: none;
+  .draft-file .chat-link {
+    background: #333;
+    color: #eee;
+    border-radius: 10px;
+    padding: 8px 34px 8px 8px;
+    gap: 9px;
+    text-align: left;
+    max-width: 100%;
+    line-height: 18px;
   }
-  #attachments button:has(img) svg {
+  .draft-file .chat-link:hover {
+    text-decoration: none;
+    background: #393939;
+  }
+  .draft-file .file-tile { width: 34px; height: 34px }
+  .draft-file .file-tile svg { margin: 0; width: 17px; height: 17px }
+  .draft-file .file-description small { font-size: 11px; color: #aaa }
+  .draft-file button[data-action] {
     position: absolute;
-    top: 2px;
-    right: 2px;
-    background: #111b;
+    top: 4px;
+    right: 4px;
+    width: 20px;
+    height: 20px;
     border-radius: 50%;
-    padding: 2px;
-    color: white;
+    background: #222b;
+    color: #ddd;
+    justify-content: center;
+    padding: 0;
   }
-  #attachments .draft-image {
+  .draft-file button[data-action]:hover { background: #111; color: white }
+  .draft-file button[data-action] svg { width: 13px }
+  #attachments .draft-image img {
+    object-fit: cover;
     width: 72px;
     height: 72px;
   }
@@ -3250,7 +3303,6 @@ body:has(main:not([hidden])) {
   margin: 18px 0;
 }
 .timeline .reply,
-.timeline .liveText,
 .timeline .mine {
   margin-block: 0;
 }

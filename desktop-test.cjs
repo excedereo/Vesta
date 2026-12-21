@@ -16,6 +16,7 @@ const gates = new Map()
 let expectCompaction = false
 let resumedRequest
 const requests = []
+const syncInputs = []
 const desktopTools = []
 let attachmentRequest
 const provider = http.createServer(async (req, res) => {
@@ -23,11 +24,13 @@ const provider = http.createServer(async (req, res) => {
   const buffers = []
   for await (const chunk of req) buffers.push(chunk)
   const data = Buffer.concat(buffers).toString()
-  if (process.env.VESTA_TEST_FILES) attachmentRequest = data
+  if (process.env.VESTA_TEST_FILES || process.env.VESTA_TEST_MARKDOWN) attachmentRequest = data
   if (process.env.VESTA_TEST_COMPUTER)
     desktopTools.push(JSON.stringify(JSON.parse(data).tools).includes('mcp__vesta_windows'))
   if (data.includes('VERIFY_SELECTION')) resumedRequest = JSON.parse(data)
-  const name = data.includes('VERIFY_SELECTION')
+  const sync = process.env.VESTA_TEST_SYNC && [...data.matchAll(/TEST_(sync\d+)/g)].map(m => m[1])
+  if (sync) syncInputs.push(sync)
+  const name = sync ? sync.at(-1) : data.includes('VERIFY_SELECTION')
     ? 'resume'
     : expectCompaction
       ? 'compact'
@@ -76,6 +79,12 @@ let slowList
 let systemServer
 const loginStart = Promise.withResolvers()
 const loginReady = Promise.withResolvers()
+let loginServer
+const privateAttempts = []
+require('./app/private-login.cjs').openPrivate = async (attempt) => {
+  privateAttempts.push(attempt)
+  return false
+}
 const opened = []
 shell.openExternal = async (url) => {
   opened.push(url)
@@ -93,6 +102,7 @@ Server.prototype.call = function (method, params) {
       })),
     })
   if (method === 'account/login/start') {
+    loginServer = this
     loginStart.resolve()
     return loginReady.promise
   }
@@ -102,7 +112,7 @@ Server.prototype.call = function (method, params) {
     return gate.resume.promise.then(() => call.call(this, method, params))
   }
   if (method === 'account/read')
-    return Promise.resolve({ account: { type: 'chatgpt', email: 'test@example.com' } })
+    return Promise.resolve({ account: { type: 'chatgpt', email: this.home === home ? 'test@example.com' : 'other@example.com' } })
   if (method === 'account/rateLimits/read') return Promise.resolve({ rateLimits: {} })
   if (method === 'thread/turns/list') {
     return call.call(this, method, params).then((page) => {
@@ -182,12 +192,20 @@ base_url="http://127.0.0.1:${provider.address().port}/v1"
 wire_api="responses"
 `,
   )
+  const accounts = [{ id: 'system', email: 'test@example.com' }]
+  if (process.env.VESTA_TEST_SYNC || process.env.VESTA_TEST_LOGIN) {
+    const secondary = path.join(root, 'profiles', 'secondary')
+    fs.mkdirSync(secondary, { recursive: true })
+    fs.copyFileSync(path.join(home, 'config.toml'), path.join(secondary, 'config.toml'))
+    if (process.env.VESTA_TEST_LOGIN) fs.writeFileSync(path.join(secondary, 'auth.json'), '{}')
+    accounts.push({ id: 'secondary', email: 'other@example.com' })
+  }
   fs.writeFileSync(
     path.join(root, 'profiles.json'),
     JSON.stringify({
       shared: path.join(home, 'sessions'),
       active: 'system',
-      profiles: [{ id: 'system', email: 'test@example.com' }],
+      profiles: accounts,
     }),
   )
   const loaded = Promise.withResolvers()
@@ -218,6 +236,141 @@ wire_api="responses"
     ['5 ч / 7 д · 0%', '2:00', true, true], ['', '1м', false, false],
     ['', '—', false, false], ['', '…', false, false],
   ])
+  if (process.env.VESTA_TEST_LOGIN) {
+    assert.equal(systemServer.keyring, false)
+    const old = path.join(root, 'profiles', 'secondary', 'auth.json')
+    loginReady.resolve({ loginId: 'test', authUrl: 'https://auth.openai.com/' })
+    await run("manageAccounts();document.querySelector('.protect-login').click()")
+    await until("!copyLogin.disabled && loginHint.textContent.includes('Скопируй')")
+    assert.ok(loginServer.keyring)
+    assert.ok(loginServer.proc.spawnargs.includes('cli_auth_credentials_store="keyring"'))
+    assert.equal(privateAttempts.length, 1)
+    await run("document.querySelector('#cancel').onclick()")
+    assert.equal(fs.readFileSync(old, 'utf8'), '{}')
+    assert.equal(await run('active'), 'system')
+    await run("login('secondary')")
+    assert.equal(privateAttempts.length, 2)
+    assert.equal(opened.length, 0)
+    // Simulate the CLI completing a secure login and retiring its file.
+    fs.unlinkSync(old)
+    loginServer.proc.stdout.emit('data', JSON.stringify({
+      method: 'account/login/completed', params: { loginId: 'test', success: true },
+    }) + '\n')
+    await until("active === 'secondary' && !loading && !document.querySelector('#auth').open")
+    assert.equal(await run("profiles.find(x=>x.id==='secondary').needsProtection"), false)
+    assert.equal(await run("call('copyLoginLink')"), false)
+    assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'profiles.json'))).profiles[1].keyring, true)
+    assert.equal(requests.length, 0)
+    console.log('PASS legacy account protection, cancellation, fallback, keyring and system profile isolation')
+    return
+  }
+  if (process.env.VESTA_TEST_SYNC) {
+    const expected = []
+    async function message() {
+      const name = 'sync' + expected.length
+      const key = await send(name)
+      gates.get(name).resolve()
+      await until('!running && !loading && !jobs.size')
+      expected.push(name)
+      return key
+    }
+    const key = await message()
+    async function switchProfile(target) {
+      await run("localStorage.removeItem('vesta.selection.' + id)")
+      await run("selectAccount(profiles.find(p=>p.id==='" + target + "'))")
+      await until('!loading && !historyToken && !switchView.open')
+      assert.deepEqual(await run('[active,id]'), [target, key])
+      assert.deepEqual(await run('items.map(i=>i.text)'), expected.flatMap(n => ['TEST_' + n, 'REPLY_' + n]))
+      assert.deepEqual(requests, expected)
+    }
+    await switchProfile('secondary')
+    await run("act('model:gpt-5.1')")
+    await run("changeEffort('high')")
+    for (let n = 0; n < 6; n++) await message()
+    await switchProfile('system')
+    assert.deepEqual(await run('[model,effort]'), ['gpt-5.1', 'high'])
+    await message()
+    assert.deepEqual(syncInputs.at(-1), expected)
+    await switchProfile('secondary')
+    console.log('PASS shared chat across profiles, pagination, model, effort and continuation without extra requests')
+    return
+  }
+  if (process.env.VESTA_TEST_MARKDOWN) {
+    const images = require('./app/images.cjs')
+    const stream = { threadId: 'fixture' }
+    const logo = path.join(__dirname, 'app/build-resources/icon.png')
+    const file = path.join(root, 'Заметки (1).txt')
+    fs.writeFileSync(file, 'Пример текста')
+    const card = '[Заметки проекта](<' + file + '>)'
+    const draft = '**Добавь** ещё одну таблицу\n\n' + card
+    win.setContentSize(1190, 900)
+    await run("$('#content').replaceChildren(); $('#content').append(startTimeline().live)")
+    let response = ''
+    const push = async text => {
+      response += text
+      const event = { id: 'm', text, pictures: images.streamPictures(stream, 'm', text) }
+      await run("running.receive('delta'," + JSON.stringify(event) + ");running.flushText()")
+    }
+    await push('*')
+    await push('*Прив')
+    assert.equal(await run("$('.incoming b').textContent"), 'Прив')
+    await push('ет*')
+    await push('*! Вот **[пример](https://example.com)** и \x60код\x60.\n\n')
+    assert.equal(await run("$('.incoming p').textContent"), 'Привет! Вот пример и код.')
+    await run("window.firstBlock=$('.incoming p')")
+    await push('| Задача | Статус |\n| --- | ---: |\n| Ссылки | **Готово** |')
+    assert.equal(await run("$('.incoming td b').textContent"), 'Готово')
+    await run("window.tableBlockNode=$('.incoming table')")
+    await push('\n| Таблицы | Готово |\n\n' + card + '\n\n\x60\x60')
+    await push('\x60js\nconst answer = 42\n\n// **без форматирования**\n\x60\x60\x60')
+    assert.ok(await run("$('.incoming pre').textContent.includes('**без форматирования**')"))
+    assert.ok(await run("!!$('.incoming .file-card') && $('.incoming table') === tableBlockNode"))
+    await push('\n\n!')
+    await push('[Иконка](' + logo)
+    await push(')\n\n')
+    await until("$('.incoming img')?.naturalWidth > 0")
+    await push('1. **Разметка**\n2. Ссылки\n\n> Готово')
+    assert.ok(await run("$('.incoming p')===firstBlock && $('.incoming ol li b') && !!$('.incoming blockquote')"))
+    await run("text.value=" + JSON.stringify(draft) + "; text.oninput();text.setSelectionRange(3,5);$('#preview-toggle').click()")
+    await until("!!$('#draft-preview .file-card')")
+    assert.deepEqual(await run("[text.value,text.selectionStart,text.selectionEnd,$('#draft-preview b').textContent]"),
+      [draft,3,5,'Добавь'])
+    await run("text.value+='\\n\\n*Курсив* и ~~правки~~';text.oninput()")
+    await until("!!$('#draft-preview em') && !!$('#draft-preview s')")
+    await run("$('#draft-preview .file-card').click()")
+    await until("$('.file-body pre')?.textContent === 'Пример текста'")
+    await run("closeDrawer()")
+    assert.ok(await run("!draftHTML('<img onerror=alert(1)> [x](javascript:alert(1))').includes('<img')"))
+    assert.ok(await run("!draftHTML('[x](javascript:alert(1))').includes('data-url')"))
+    await run("text.value=''; text.oninput()")
+    assert.ok(await run('draftPreview.hidden && !draftPreview.childElementCount'))
+    const result = { id: 'm', text: response, pictures: stream.imageLines.get('m').pictures }
+    await run("running.receive('messageEnd'," + JSON.stringify(result) + ")")
+    assert.ok(await run("$('.incoming p')===firstBlock && $('.incoming table')===tableBlockNode && !$('.incoming .md-flow')"))
+    assert.equal(requests.length, 0)
+    if (process.env.VESTA_MARKDOWN_SCREENSHOT) {
+      win.setOpacity(0)
+      win.showInactive()
+      await run("running=null;files=[{name:'План выпуска.pdf',path:"+JSON.stringify(file)+"}];tools()")
+      const sample = '**Сравни** две версии и отметь изменения в \x600.3.0\x60.\\n\\n- Что уже готово?\\n- Что ещё проверить?'
+      await run("text.value='" + sample + "';text.oninput();text.blur()")
+      await wait(450)
+      const rect = await run("(() => {const r=$('#box').getBoundingClientRect();return {x:Math.floor(r.x)-12,y:Math.floor(r.y)-8,width:Math.ceil(r.width)+24,height:Math.ceil(r.height)+16}})()")
+      fs.writeFileSync(process.env.VESTA_MARKDOWN_SCREENSHOT, (await win.webContents.capturePage(rect)).toPNG())
+    }
+    const raw = '**TEST_alpha**\n\n[Сайт](https://example.com)'
+    await run("running=null;files=[];tools();text.value=" + JSON.stringify(raw) + ";text.oninput()")
+    await until("!!$('#draft-preview b')")
+    await run('send()')
+    await until("running?.turn && running.live.textContent.includes('REPLY_alpha')")
+    assert.ok(attachmentRequest.includes(JSON.stringify(raw)))
+    assert.ok(await run("draftPreview.hidden && $('.outgoing .mine b').textContent === 'TEST_alpha'"))
+    gates.get('alpha').resolve()
+    await until('!running && !loading')
+    assert.equal(await run("items.find(i=>i.user).text"), raw)
+    console.log('PASS streaming Markdown, partial delimiters, stable blocks, local images, draft preview and file cards')
+    return
+  }
   if (process.env.VESTA_TEST_PREVIEW) {
     win.setContentSize(1450, 880)
     const folder = path.join(root, 'Материалы')
@@ -354,6 +507,7 @@ wire_api="responses"
     `)
     await selecting
     assert.deepEqual(await run('files.map(f=>f.path).sort()'), [archive, sheet].sort())
+    assert.equal(await run("document.querySelectorAll('#attachments .draft-file .file-tile').length"), 2)
     await run("act('remove:1')")
     await run("act('remove:0')")
     assert(fs.existsSync(archive) && fs.existsSync(sheet))
@@ -380,6 +534,9 @@ wire_api="responses"
     await until('!attaching')
     const copy = await run('files[3]?.path')
     assert.equal(fs.readFileSync(copy,'utf8'),'hello')
+    await run("document.querySelectorAll('#attachments .chat-link')[2].click()")
+    await until("$('.file-body pre')?.textContent === 'hello'")
+    await run("closeDrawer()")
     await run("act('remove:3')")
     assert.equal(fs.existsSync(copy),false)
     const key = await send('alpha')
@@ -654,6 +811,7 @@ wire_api="responses"
   loginReady.resolve({ loginId: 'test', authUrl: 'https://auth.openai.com/' })
   await starting
   assert.equal(opened.length, 0, 'A cancelled sign-in opened a browser')
+  assert.equal(privateAttempts.length, 0)
   assert.equal(await run("document.querySelector('#auth').open"), false)
   await run('refresh()')
   const before = systemServer

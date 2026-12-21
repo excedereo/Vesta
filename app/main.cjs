@@ -20,6 +20,7 @@ const { findCli } = require('./cli.cjs')
 const images = require('./images.cjs')
 const filePreview = require('./file-preview.cjs')
 const { SessionCache } = require('./session-cache.cjs')
+const { sharedIndex, sharedPage } = require('./shared-history.cjs')
 const sessions = new SessionCache()
 const { metadata } = require('./preview.cjs')
 const { catalog, prepareWindow, compactLimit } = require('./context.cjs')
@@ -27,6 +28,7 @@ const { Turns } = require('./turns.cjs')
 const { Updates } = require('./updates.cjs')
 const { computerConfig, listen } = require('./desktop.cjs')
 const { Server, history } = require('./server.cjs')
+const { loginUrl, openPrivate } = require('./private-login.cjs')
 const root = app.getPath('userData'),
   file = p.join(root, 'profiles.json'),
   system = process.env.CODEX_HOME || p.join(os.homedir(), '.codex')
@@ -65,8 +67,11 @@ const save = () => {
   fs.renameSync(file + '.tmp', file)
 }
 const profile = (id) => state.profiles.find((x) => x.id === id)
+const profileHome = (id) => id === 'system' ? system : p.join(root, 'profiles', id)
+const legacyLogin = (id) => id !== 'system' && fs.existsSync(p.join(profileHome(id), 'auth.json'))
+const useKeyring = (id) => id !== 'system' && (profile(id)?.keyring === true || !legacyLogin(id))
 const info = () => ({
-  profiles: state.profiles,
+  profiles: state.profiles.map((x) => ({ ...x, needsProtection: legacyLogin(x.id) })),
   active: state.active,
   systemAvailable: state.shared === p.join(system, 'sessions') && !profile('system'),
 })
@@ -104,27 +109,39 @@ async function init() {
     test.close()
   }
 }
-function connect(dir) {
+function finishLogin(attempt) {
+  if (!attempt || pending !== attempt) return
+  pending = null
+  clearTimeout(attempt.timeout)
+  attempt.stopRedirect?.()
+}
+function cancelLogin(notifyServer = true) {
+  const attempt = pending
+  if (!attempt) return
+  finishLogin(attempt)
+  if (notifyServer && attempt.loginId)
+    attempt.s.call('account/login/cancel', { loginId: attempt.loginId }).catch(() => {})
+  attempt.s.close()
+}
+function connect(dir, keyring) {
   let s = new Server(exe, dir, (method, v) => {
     if (method === 'account/login/completed' && pending?.s === s) {
       const login = pending
       if (v.loginId && login.loginId && v.loginId !== login.loginId) return
       if (!v.success) {
-        pending = null
-        s.close()
+        cancelLogin(false)
         emit('failure', 'Вход отменён или не завершён')
         return
       }
       commit(s, login.id, login)
         .then((result) => {
           if (pending !== login) return
-          pending = null
+          finishLogin(login)
           emit('signed', result)
         })
         .catch((e) => {
           if (pending !== login) return
-          pending = null
-          s.close()
+          cancelLogin(false)
           emit('failure', e.message)
         })
     }
@@ -167,10 +184,12 @@ function connect(dir) {
       if (v.item.type === 'agentMessage' && method === 'item/completed')
         job.send('messageEnd', {
           id: v.item.id, text: v.item.text, phase: v.item.phase,
-          pictures: images.markdownPictures(v.item.text, job.threadId),
+          pictures: images.markdownPictures(v.item.text, job.threadId, job.imageLines?.get(v.item.id)?.pictures),
         })
+      if (method === 'item/completed') job.imageLines?.delete(v.item.id)
     }
-    if (method === 'item/agentMessage/delta') job.send('delta', { id: v.itemId, text: v.delta })
+    if (method === 'item/agentMessage/delta')
+      job.send('delta', { id: v.itemId, text: v.delta, pictures: images.streamPictures(job, v.itemId, v.delta) })
     if (method === 'item/commandExecution/outputDelta')
       job.send('commandOutput', { id: v.itemId, text: v.delta })
     if (method === 'turn/completed') {
@@ -185,11 +204,11 @@ function connect(dir) {
       })
       turns.end(job)
     }
-  })
+  }, keyring)
   s.onDisconnect = () => {
     if (s === current) turns.disconnect()
     if (pending?.s === s) {
-      pending = null
+      finishLogin(pending)
       emit('failure', 'Codex CLI закрылся во время входа. Попробуй ещё раз.')
     }
   }
@@ -197,7 +216,7 @@ function connect(dir) {
 }
 async function reconnect(previous) {
   const saved = profile(state.active)
-  const s = connect(previous.home)
+  const s = connect(previous.home, previous.keyring)
   try {
     await s.ready
     const { account } = await s.call('account/read')
@@ -233,12 +252,14 @@ async function commit(s, id, login) {
   const { account } = await s.call('account/read')
   if (account?.type !== 'chatgpt') throw Error('Требуется повторный вход в ChatGPT')
   const record = { id, email: account.email || 'ChatGPT', plan: account.planType }
-  const name = await displayName(s.home, account)
+  const existing = profile(id)
+  if (s.keyring) record.keyring = true
+  const name = (s.keyring ? account.name?.trim() : await displayName(s.home, account)) ||
+    (existing?.email === record.email ? existing.name : null)
   if (login && pending !== login) return
   if (s.dead) throw Error('Нет связи с Codex CLI')
   record.name = name
   const previous = state
-  const existing = profile(id)
   const updated = { ...existing, ...record }
   if (existing?.email !== record.email) delete updated.avatar
   state = {
@@ -276,13 +297,13 @@ function refreshLimits(s, id) {
 const probes = new Map()
 async function profileLimits(id) {
   const saved = profile(id)
-  if (!saved) return { status: 'unavailable' }
+  if (!saved || pending?.id === id) return { status: 'unavailable' }
   if (probes.has(id)) return probes.get(id)
   const request = (async () => {
     const active = id === state.active
-    const home = id === 'system' ? system : p.join(root, 'profiles', id)
+    const home = profileHome(id)
     if (!active && !fs.existsSync(home)) return { status: 'login' }
-    const server = active ? current : new Server(exe, home)
+    const server = active ? current : new Server(exe, home, undefined, useKeyring(id))
     if (!server) return { status: 'login' }
     try {
       await server.ready
@@ -290,7 +311,7 @@ async function profileLimits(id) {
       if (account?.type !== 'chatgpt' || !account.email || account.email !== saved.email)
         return { status: 'login' }
       const { rateLimits } = await server.call('account/rateLimits/read')
-      return { value: rateLimits, name: saved.name || (await displayName(home, account)) }
+      return { value: rateLimits, name: saved.name || (server.keyring ? account.name : await displayName(home, account)) }
     } finally {
       if (!active) server.close()
     }
@@ -343,7 +364,7 @@ async function logout(id = state.active) {
   if (!profile(id)) throw Error('Неизвестный профиль')
   const selected = id === state.active
   if (id !== 'system') {
-    const s = selected && current && !current.dead ? current : new Server(exe, managed(id))
+    const s = selected && current && !current.dead ? current : new Server(exe, managed(id), undefined, useKeyring(id))
     try {
       await s.ready
       await s.call('account/logout')
@@ -374,7 +395,7 @@ async function logout(id = state.active) {
 async function activate(id) {
   if (!profile(id) && !(id === 'system' && (!state.shared || state.shared === p.join(system, 'sessions'))))
     throw Error('Неизвестный профиль')
-  const s = connect(id === 'system' ? system : managed(id))
+  const s = connect(id === 'system' ? system : managed(id), useKeyring(id))
   try {
     await s.ready
     return await commit(s, id)
@@ -388,32 +409,29 @@ async function activate(id) {
 async function add(id) {
   if (!id) id = crypto.randomUUID()
   else if (!profile(id) || id === 'system') throw Error('Войдите через системный Codex CLI')
-  const s = connect(managed(id))
+  const s = connect(managed(id), true)
   const attempt = { s, id }
   pending = attempt
+  attempt.timeout = setTimeout(() => {
+    if (pending !== attempt) return
+    cancelLogin()
+    emit('failure', 'Время входа истекло. Попробуй ещё раз.')
+  }, 15 * 60 * 1000)
   try {
     await s.ready
     if (pending !== attempt) return false
+    if (probes.has(id)) await probes.get(id).catch(() => {})
+    if (pending !== attempt) return false
     const login = await s.call('account/login/start', { type: 'chatgpt' })
     if (pending !== attempt) return false
-    const url = new URL(login.authUrl)
-    if (
-      url.protocol !== 'https:' ||
-      !['auth.openai.com', 'chatgpt.com', 'auth0.openai.com'].includes(url.hostname)
-    )
-      throw Error('Неизвестный адрес входа')
     attempt.loginId = login.loginId
-    attempt.url = url.href
+    attempt.url = loginUrl(login.authUrl)
+    return await openPrivate(attempt, app.getPath('temp'))
   } catch (e) {
     if (pending !== attempt) return false
-    pending = null
-    s.close()
+    cancelLogin()
     throw e
   }
-  return shell.openExternal(attempt.url).then(
-    () => true,
-    () => false,
-  )
 }
 let selectedFolder = null
 const attachments = new Map()
@@ -489,17 +507,31 @@ async function userInput(text, files) {
   if (text.trim()) parts.push({ type: 'text', text, text_elements: [] })
   return parts
 }
+function historySources(server, entries) {
+  const homes = state.profiles.map(({ id }) => profileHome(id))
+  if (state.shared) homes.push(p.dirname(state.shared))
+  return sharedIndex(entries, server.home, homes, state.shared)
+}
 async function list() {
   const server = current
   const owner = state.shared && p.dirname(state.shared)
   const result = await history([server], previousLabels ?? index, owner !== server.home ? owner : null)
+  const sources = await historySources(server, result.index)
   if (server !== current) throw Error('Аккаунт изменился')
+  for (const [id, source] of sources) {
+    if (source.home === server.home || turns.has(id)) continue
+    const entry = result.index.get(id)
+    entry.updatedAt = source.updated_at ?? entry.updatedAt
+    entry.recencyAt = source.recency_at ?? entry.recencyAt
+    entry.model = source.model ?? entry.model
+    entry.effort = source.reasoning_effort ?? entry.effort
+  }
   for (const [key, entry] of index) {
     if ((turns.has(key) || entry.provisional) && !result.index.has(key)) result.index.set(key, entry)
   }
   if (result.errors.length) throw Error(result.errors[0])
   previousLabels = undefined
-  index = result.index
+  index = new Map([...result.index].sort((a, b) => b[1].recencyAt - a[1].recencyAt))
   return [...index.values()].map(({ id, title, updatedAt, cwd, section, model, effort, parent }) => {
     const folder =
       cwd && cwd !== p.join(root, 'workspace') && !/[\\/]Codex[\\/]\d{4}-\d\d-\d\d[\\/]/i.test(cwd)
@@ -545,7 +577,9 @@ function activity(i) {
       return { label: 'Поиск · ' + (i.query || 'Интернет') }
     case 'mcpToolCall':
       if (i.server === 'vesta_windows')
-        return { desktop: i.arguments?.action !== 'finish', label: 'Windows · ' + i.arguments?.action, status: i.status }
+        return { desktop: i.arguments?.action !== 'finish',
+          label: i.arguments?.action === 'clicks' ? 'Windows · Серия кликов' : 'Windows · ' + i.arguments?.action,
+          status: i.status }
       if (i.server === 'cua_repl') {
         const needsInput = [i.error?.message, ...(i.result?.content || []).map((part) => part.text)]
           .some((text) => /input_required did not complete/i.test(text))
@@ -611,18 +645,31 @@ async function readEarlier(token) {
 }
 async function loadSession(entry, stale, onRecent) {
   const { id } = entry
+  const server = current
+  const source = !server.threadWindows?.has(id) && (await historySources(server, new Map([[id, entry]]))).get(id)
+  if (stale()) return
+  const shared = source && source.home !== server.home
   const pages = []
   let metrics,
     recentCount,
     cursor = null
   do {
-    const page = await current.call('thread/turns/list', {
-      threadId: id,
-      itemsView: 'full',
-      sortDirection: 'desc',
-      cursor,
-      limit: !cursor && onRecent ? 5 : 40,
-    })
+    const limit = !cursor && onRecent ? 5 : 40
+    let page
+    if (shared) {
+      if (cursor) await new Promise(resolve => setImmediate(resolve))
+      if (stale()) return
+      try {
+        page = sharedPage(source, id, cursor, limit)
+      } catch {
+        if (cursor) throw Error('Не удалось дочитать общую историю')
+        return metadata(entry.path, state.shared, true, stale)
+      }
+    } else {
+      page = await server.call('thread/turns/list', {
+        threadId: id, itemsView: 'full', sortDirection: 'desc', cursor, limit,
+      })
+    }
     if (stale()) return
     const items = []
     for (const t of page.data.reverse()) {
@@ -1000,9 +1047,7 @@ ipcMain.handle('action', async (event, op, arg) => {
     return true
   }
   if (op === 'cancel') {
-    const x = pending
-    pending = null
-    x?.s.close()
+    cancelLogin()
     return
   }
   if (op === 'earlier') return readEarlier(arg)
@@ -1117,7 +1162,10 @@ else {
       emit('confirmClose', turns.size)
     })
     win.on('focus', () => setUnread(0))
-    win.webContents.on('did-start-loading', () => answerWriter())
+    win.webContents.on('did-start-loading', () => {
+      answerWriter()
+      cancelLogin()
+    })
     win.on('closed', () => answerWriter())
     win.removeMenu()
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -1145,7 +1193,7 @@ else {
   })
   app.on('window-all-closed', () => {
     current?.close()
-    pending?.s.close()
+    cancelLogin()
     app.quit()
   })
 }
