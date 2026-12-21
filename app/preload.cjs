@@ -1,5 +1,6 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron')
 contextBridge.exposeInMainWorld('client', {
+  initialMode: process.argv.find(arg => arg.startsWith('--vesta-mode='))?.split('=')[1],
   call: (op, arg) => ipcRenderer.invoke('action', op, arg),
   attachFile: async (file) => {
     const path = webUtils.getPathForFile(file)

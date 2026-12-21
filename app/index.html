@@ -10,6 +10,7 @@
     <link rel="preload" href="fonts/Onest.ttf" as="font" type="font/ttf" crossorigin />
     <link rel="stylesheet" href="style.css" />
     <link rel="stylesheet" href="file-view.css" />
+    <link rel="stylesheet" href="orbit.css" />
   </head>
   <body>
     <div id="titlebar">
@@ -45,10 +46,17 @@
           <stop offset=".68" stop-color="#94f4e3" />
           <stop offset="1" stop-color="#39b9b0" />
         </linearGradient>
+        <linearGradient id="iris" x1="0%" y1="0%" x2="65%" y2="100%">
+          <stop stop-color="#9474ed" />
+          <stop offset=".42" stop-color="#d3c0fa" />
+          <stop offset=".68" stop-color="#eadfff" />
+          <stop offset="1" stop-color="#ac8bff" />
+        </linearGradient>
       </defs>
     </svg>
 
     <section id="setup">
+      <button id="orbit-login" hidden>Открыть Orbit</button>
       <article>
         <header>
           <svg width="33" height="31" viewBox="0 0 34 32" fill="url(#jade)">
@@ -175,6 +183,7 @@
         </div>
       </dialog>
     </main>
+    <dialog id="session-progress" class="prompt" aria-label="Перенос сессии" closedby="none"><strong role="status"></strong></dialog>
     <dialog id="notice" class="prompt" aria-labelledby="notice-title" closedby="any">
       <form method="dialog">
         <div class="row"><strong id="notice-title"></strong><button value="cancel" aria-label="Закрыть">×</button></div>
@@ -214,6 +223,12 @@
       </div>
     </dialog>
     <div id="error" hidden></div>
+    <section id="orbit" hidden aria-label="Vesta Orbit"></section>
+    <div id="mode-picker" popover role="menu" aria-label="Режим"></div>
+    <div id="window-menu" popover role="menu"></div>
+    <script src="orbit-mark.js"></script>
+    <script src="orbit-usage.js"></script>
+    <script src="orbit.js"></script>
     <script src="file-view.js"></script>
     <script src="startup.js"></script>
   </body>

@@ -56,6 +56,8 @@ const paths = {
   folder: 'M2 7Q2 4 5 4H10L12 7H20Q22 7 22 9V17Q22 20 19 20H5Q2 20 2 17ZM2 10H22',
   pin: 'M14 3L21 10L17 11L13 16L12 20L4 12L8 11L13 6ZM8 16L3 21',
   copy: 'M9 9H21V21H9ZM15 6V3H3V15H6',
+  export: 'M12 15V3M7 8L12 3L17 8M4 13V20H20V13',
+  import: 'M12 3V15M7 10L12 15L17 10M4 13V20H20V13',
   check: 'M4 12L10 18L21 6',
   file: 'M5 3H14L20 9V21H5ZM14 3V9H20',
   branch: 'M6 4V15M9 17Q18 17 18 9M9 18a3 3 0 1 1-6 0a3 3 0 1 1 6 0M21 6a3 3 0 1 1-6 0a3 3 0 1 1 6 0',
@@ -472,8 +474,7 @@ const rowChat = (c) =>
     c.id === id ? 'active' : '',
   )
 $('#brand').innerHTML =
-  I('logo') +
-  'Vesta' +
+  '<button popovertarget="mode-picker" title="Выбрать режим" aria-haspopup="menu">' + I('logo') + 'Vesta' + I('down') + '</button>' +
   gap +
   icon('sort', 'sort', 'Порядок чатов') +
   icon('settings', 'settings', 'Настройки вида')
@@ -517,8 +518,10 @@ function nav() {
 }
 function sync() {
   const blocked = !!running?.starting || !!running?.steering || loading || inactive
-  $('#back').disabled = blocked || at === 0
-  $('#forward').disabled = blocked || at === trail.length - 1
+  if ($('#orbit').hidden) {
+    $('#back').disabled = blocked || at === 0
+    $('#forward').disabled = blocked || at === trail.length - 1
+  }
   $('#create').disabled = blocked && !opening
   $('#profile').disabled = !!running || jobs.size > 0 || loading
   $('#profile').title = jobs.size
@@ -909,17 +912,11 @@ async function toggleWindow() {
   modelMenu($('#model'))
 }
 
-function usage() {
-  const used = usageInfo?.used ?? (id ? null : 0)
-  const selected = models.find((m) => m.model === model)
-  const switching = model && usageInfo?.model && usageInfo.model !== model
-  const { enabled, pending } = choice(selected)
-  const actual = !pending && !switching && usageInfo?.window > 0
-  const size = actual ? usageInfo.window : enabled ? selected.extended : estimate(selected)
+function contextMeter(used, size, estimateSize = false, estimateUsed = false) {
   const pct = size && used != null ? (used / size) * 100 : null
   const f = fullContext ? fmt : shortTokens
-  const ratio = used == null ? '—' : f(used)
-  const details = size ? ' / ' + (!actual && (enabled || pending) ? '≈' : '') + f(size) : ''
+  const ratio = used == null ? '—' : (estimateUsed ? '≈' : '') + f(used)
+  const details = size ? ' / ' + (estimateSize ? '≈' : '') + f(size) : ''
   const exact = pct != null ? pct.toFixed(1) + '%' : ''
   const context =
     '<strong>' +
@@ -929,6 +926,16 @@ function usage() {
     (fullContext && exact ? ' · ' + exact : '') +
     '</span>' +
     (pct != null ? '<span class="ctx-bar"><i></i></span>' : '')
+  return { context, pct, exact }
+}
+function usage() {
+  const used = usageInfo?.used ?? (id ? null : 0)
+  const selected = models.find((m) => m.model === model)
+  const switching = model && usageInfo?.model && usageInfo.model !== model
+  const { enabled, pending } = choice(selected)
+  const actual = !pending && !switching && usageInfo?.window > 0
+  const size = actual ? usageInfo.window : enabled ? selected.extended : estimate(selected)
+  const { context, pct, exact } = contextMeter(used, size, !actual && (enabled || pending), usageInfo?.imported)
   const refocus = document.activeElement?.dataset.action === 'context'
   $('.line').innerHTML =
     btn('context', context, 'ctx') +
@@ -951,7 +958,7 @@ function usage() {
       (used == null ? '—' : fmt(used)) +
       (size ? ' / ' + fmt(size) : '') +
       (exact ? ' · ' + exact : ''),
-    actual
+    usageInfo?.imported ? 'Оценка из импортированной сессии. Уточнится после ответа.' : actual
       ? 'По последнему запросу Codex'
       : size
         ? 'Оценка для выбранной модели. Уточнится после ответа.'
@@ -1879,6 +1886,7 @@ async function addFiles(list) {
   }
 }
 document.addEventListener('paste', (event) => {
+  if (!$('#orbit').hidden) return
   if ($('main').hidden || document.querySelector('dialog[open]') || event.target.closest('input')) return
   const entries = [...event.clipboardData.files]
   if (!entries.length) return
@@ -1984,6 +1992,7 @@ function chatActions(key) {
     '<div class="chat-actions">' +
     action('fork', 'branch', 'Создать ветку') +
     action('pin', 'pin', pinned.has(key) ? 'Открепить чат' : 'Закрепить чат') +
+    action('exportSession', 'export', 'Экспортировать сессию…') +
     action('deleteChat', 'trash', 'Удалить чат') +
     '</div>'
   )
@@ -1991,7 +2000,7 @@ function chatActions(key) {
 function chatMenu(key, anchor, extra = '') {
   menu(anchor, chatActions(key) + extra)
   if (jobs.has(key) || (running && id === key)) {
-    for (const button of pop.querySelectorAll('[data-action^="fork:"], .delete-chat')) {
+    for (const button of pop.querySelectorAll('[data-action^="fork:"], [data-action^="exportSession:"], .delete-chat')) {
       button.disabled = true
       button.title = 'Дождись завершения задачи в этом чате'
     }
@@ -2063,6 +2072,32 @@ async function deleteChat(key) {
   nav()
   toast('Чат удалён')
   await Promise.all((removed || []).map((file) => call('discardAttachment', file.id)))
+}
+async function transferSession(action, options) {
+  const progress = $('#session-progress')
+  if (progress.open || notice.open) return
+  const wait = async (label, op, args) => {
+    progress.querySelector('strong').textContent = label
+    progress.showModal()
+    try { return await call(op, args) }
+    finally { progress.close() }
+  }
+  if (action === 'exportSession') {
+    if (!options.id) throw Error('Сначала открой чат')
+    if (!await ask('Экспортировать сессию?', 'В JSON войдут сообщения, встроенные изображения, журнал действий и изменения кода. Локальные файлы останутся ссылками. В переписке и выводе команд могут быть личные данные. Файл не зашифрован.', 'Выбрать папку')) return
+    return wait('Сохраняю сессию…', action, options)
+  }
+  const preview = await wait('Читаю сессию…', 'previewImport')
+  if (!preview) return
+  const destination = options.agent ? 'у агента «' + options.name + '»' : 'в рабочей папке Vesta'
+  const description = '«' + preview.title.slice(0, 100) + '» · ' + (preview.source === 'orbit' ? 'Orbit' : 'Vesta') +
+    '\nЗапросов — ' + preview.count + ', изображений — ' + preview.images +
+    '\n\nСоздам отдельный чат ' + destination + '. При продолжении история станет доступна модели. Импортируй только доверенные файлы.'
+  if (!await ask('Импортировать сессию?', description, 'Импортировать')) {
+    await call('cancelImport')
+    return
+  }
+  return wait('Восстанавливаю историю…', action, { token: preview.token, agent: options.agent })
 }
 async function act(k, b) {
   const pos = k.indexOf(':'),
@@ -2145,6 +2180,25 @@ async function act(k, b) {
       pref('wide', wide)
       sync()
       break
+    case 'importSession':
+    case 'exportSession': {
+      if (loading || inactive || attaching || running?.starting || running?.steering)
+        return toast('Дождись завершения текущей операции')
+      const key = v || id
+      if (a === 'exportSession') {
+        const chat = chats.find(c => c.id === key)
+        if (!chat) return toast('Сначала открой чат')
+        if (jobs.has(key)) return toast('Дождись завершения ответа')
+        const selection = key === id ? { model, effort } : chatSelection(chat)
+        return transferSession(a, { id: key, selection })
+      }
+      const imported = await transferSession(a, {})
+      if (!imported) return
+      if (imported.selection.model) pref('selection.' + imported.id, { ...imported.selection, pending: true })
+      await refresh()
+      if (await openChat(imported.id)) toast('Сессия импортирована')
+      break
+    }
     case 'deleteChat':
     case 'fork': {
       const key = v || id
@@ -2176,6 +2230,7 @@ async function act(k, b) {
           btn('drawer', I('file') + 'Сведения о чате') + btn('width', I('panel') + 'Изменить ширину чата'),
         )
       return opts(b, [
+        ['importSession', 'Импортировать сессию…'],
         ['folder', 'Выбрать папку'],
         ['resetFolder', 'Папка Vesta'],
         ['drawer', 'Сведения о чате'],
@@ -2293,7 +2348,9 @@ async function act(k, b) {
       return send()
   }
 }
+let orbitCommand
 function command(key) {
+  if (!$('#orbit').hidden) return orbitCommand(key)
   if (!$('#tools').hidden && !document.querySelector('dialog[open]')) {
     hide()
     return act(key, $('#panel'))
@@ -2315,6 +2372,7 @@ document.addEventListener('click', (e) => {
   if (b) act(b.dataset.action, { getBoundingClientRect: () => r })
 })
 document.addEventListener('keydown', (e) => {
+  if (!$('#orbit').hidden) return
   if (
     notice.open ||
     writer.open ||
@@ -2488,31 +2546,33 @@ function highlightDraft(source) {
     return (prefix ? marker(prefix) : '') + body
   }).join('\n')
 }
-function syncDraftScroll() {
-  if (!highlight.hidden) {
-    highlight.scrollTop = text.scrollTop
-    highlight.scrollLeft = text.scrollLeft
+function bindMarkdown(input, mirror, enabled) {
+  function syncScroll() {
+    if (mirror.hidden) return
+    mirror.scrollTop = input.scrollTop
+    mirror.scrollLeft = input.scrollLeft
+  }
+  input.addEventListener('scroll', syncScroll)
+  new ResizeObserver(syncScroll).observe(input)
+  return () => {
+    const source = input.value
+    const html = enabled() && /[*~\x60>#]|\]\(|https?:\/\/|^(?:-|\d+\.) /im.test(source)
+      ? highlightDraft(source) : ''
+    mirror.hidden = !html.includes('<')
+    if (mirror.hidden) mirror.replaceChildren()
+    else {
+      mirror.innerHTML = html
+      syncScroll()
+    }
   }
 }
-text.addEventListener('scroll', syncDraftScroll)
-new ResizeObserver(syncDraftScroll).observe(text)
-function refreshPreview() {
-  const source = text.value
-  const html = previewEnabled && commands.hidden && /[*~\x60>#]|\]\(|https?:\/\/|^(?:-|\d+\.) /im.test(source)
-    ? highlightDraft(source) : ''
-  highlight.hidden = !html.includes('<')
-  if (highlight.hidden) highlight.replaceChildren()
-  else {
-    highlight.innerHTML = html
-    syncDraftScroll()
-  }
-}
+const refreshPreview = bindMarkdown(text, highlight, () => previewEnabled && commands.hidden)
 function togglePreview() {
   previewEnabled = !previewEnabled
   pref('markdownPreview', previewEnabled)
-  $('#preview-toggle').setAttribute('aria-pressed', String(previewEnabled))
+  $('#preview-toggle')?.setAttribute('aria-pressed', String(previewEnabled))
   refreshPreview()
-  text.focus({ preventScroll: true })
+  if ($('#orbit').hidden) text.focus({ preventScroll: true })
 }
 text.oninput = (event) => {
   if (!event) updateSend()
@@ -3281,14 +3341,16 @@ for (const button of document.querySelectorAll('[data-menu]')) {
       name: button.dataset.menu,
       x: r.left,
       y: r.bottom + 3,
-      sidebar: !$('aside').hidden,
+      sidebar: $('#orbit').hidden ? !$('aside').hidden : !$('#orbit').classList.contains('o-folded'),
       canBack: !$('#back').disabled,
       canForward: !$('#forward').disabled,
-      ready: !$('#create').disabled,
+      ready: !$('#orbit').hidden || !$('#create').disabled,
+      hasChat: $('#orbit').hidden ? !!id && !running : !$('#orbit').classList.contains('o-empty'),
     })
   }
 }
 document.addEventListener('keydown', (e) => {
+  if (!$('#orbit').hidden) return
   if (
     viewer.open ||
     switchView.open ||
@@ -3804,4 +3866,4 @@ $('#auth').oncancel = (e) => {
   $('#cancel').click()
 }
 call('updateState').then(showUpdate)
-boot()
+startOrbit()

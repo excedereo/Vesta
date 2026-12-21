@@ -1190,8 +1190,10 @@ dialog[open] h2::before {
     object-fit: cover;
     border-radius: 7px;
   }
+}
+@scope (main, #o-feed) {
   .mine {
-    background: #203b38;
+    background: var(--bubble, #203b38);
     color: #fff;
     padding: 10px 16px;
     max-width: 79%;
@@ -1201,6 +1203,8 @@ dialog[open] h2::before {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
+}
+@scope (main) {
   summary {
     display: flex;
     align-items: center;
@@ -1233,6 +1237,8 @@ dialog[open] h2::before {
     font-size: 13px;
     line-height: 2;
   }
+}
+@scope (main, #o-feed) {
   .reply {
     overflow-wrap: anywhere;
   }
@@ -1253,7 +1259,7 @@ dialog[open] h2::before {
   :is(.mine, .reply) blockquote {
     margin: 10px 0;
     padding-left: 12px;
-    border-left: 3px solid #65daca80;
+    border-left: 3px solid color-mix(in srgb, var(--accent) 50%, transparent);
   }
   :is(.mine, .reply) pre {
     background: #141414;
@@ -1307,6 +1313,8 @@ dialog[open] h2::before {
     padding: 2px 5px;
     color: #e4e4e4;
   }
+}
+@scope (main) {
   .changes {
     border: 1px solid #353535;
     border-radius: 11px;
@@ -1520,7 +1528,9 @@ dialog[open] h2::before {
     flex-wrap: wrap;
     row-gap: 0;
   }
-  .line .ctx {
+}
+@scope (main, #orbit) {
+  :is(.line, .o-stats) .ctx {
     gap: 0;
     color: #939393;
     font-size: 12px;
@@ -1546,6 +1556,8 @@ dialog[open] h2::before {
     height: 100%;
     background: var(--a);
   }
+}
+@scope (main) {
   #pop .model-size {
     color: #b4b4b4;
     font-size: 12px;
@@ -1905,6 +1917,8 @@ dialog[open] h2::before {
   .trace {
     overflow-wrap: anywhere;
   }
+}
+@scope (main, #o-feed) {
   .reply p {
     color: inherit;
     line-height: inherit;
@@ -1924,6 +1938,8 @@ dialog[open] h2::before {
       monospace;
     color: #ddd;
   }
+}
+@scope (main) {
   .work {
     margin: 0;
   }
@@ -3055,39 +3071,43 @@ body:has(main:not([hidden])) {
   #box {
     position: relative;
   }
+}
+@scope (main, #orbit) {
   .draft-editor { position: relative }
-  #draft-highlight {
+  :is(#draft-highlight, #o-highlight) {
     position: absolute;
     inset: 0;
     pointer-events: none;
     user-select: none;
     scrollbar-color: transparent transparent;
   }
-  #draft-highlight::after { content: '\200b' }
-  #draft-highlight:not([hidden]) + textarea {
+  :is(#draft-highlight, #o-highlight)::after { content: '\200b' }
+  :is(#draft-highlight, #o-highlight):not([hidden]) + textarea {
     color: transparent;
     caret-color: #fff;
   }
-  #draft-highlight:not([hidden]) + textarea::selection {
+  :is(#draft-highlight, #o-highlight):not([hidden]) + textarea::selection {
     color: transparent;
-    background: #55bfa84d;
+    background: color-mix(in srgb, var(--a) 30%, transparent);
   }
   /* Use a stroke to preserve the textarea's glyph advances and line breaks. */
-  #draft-highlight b { font-weight: inherit; -webkit-text-stroke: .7px; color: white }
-  #draft-highlight .md-marker {
+  :is(#draft-highlight, #o-highlight) b { font-weight: inherit; -webkit-text-stroke: .7px; color: white }
+  :is(#draft-highlight, #o-highlight) .md-marker {
     color: #9298a4;
     -webkit-text-stroke: 0;
     font-style: normal;
   }
-  #draft-highlight .md-link { color: var(--a) }
-  #draft-highlight .md-code { color: #edd4ac; background: #ffffff0b; border-radius: 3px }
-  #draft-highlight .md-quote { color: #becac9 }
-  #box:has(textarea:placeholder-shown) #preview-toggle { display: none }
-  #preview-toggle { color: #aaa; padding-inline: 4px }
-  #preview-toggle svg { width: 20px; height: 16px }
-  #preview-toggle[aria-pressed=true] { color: var(--a) }
-  #preview-toggle[aria-pressed=true] rect { fill: currentColor }
-  #preview-toggle[aria-pressed=true] path { stroke: #172b29 }
+  :is(#draft-highlight, #o-highlight) .md-link { color: var(--a) }
+  :is(#draft-highlight, #o-highlight) .md-code { color: #edd4ac; background: #ffffff0b; border-radius: 3px }
+  :is(#draft-highlight, #o-highlight) .md-quote { color: #becac9 }
+  :is(#box, .o-box):has(textarea:placeholder-shown) :is(#preview-toggle, #o-preview) { display: none }
+  :is(#preview-toggle, #o-preview) { color: #aaa; padding-inline: 4px }
+  :is(#preview-toggle, #o-preview) svg { width: 20px; height: 16px }
+  :is(#preview-toggle, #o-preview)[aria-pressed=true] { color: var(--a) }
+  :is(#preview-toggle, #o-preview)[aria-pressed=true] rect { fill: currentColor }
+  :is(#preview-toggle, #o-preview)[aria-pressed=true] path { stroke: #172b29 }
+}
+@scope (main) {
   #send,
   #stop {
     display: grid;
@@ -3181,6 +3201,12 @@ body:has(main:not([hidden])) {
   }
 }
 
+#session-progress strong { display: flex; align-items: center; gap: 12px }
+#session-progress strong::before {
+  content: ''; width: 15px; height: 15px; border-radius: 50%; border: 2px solid var(--accent);
+  border-right-color: transparent; animation: session-spin .8s linear infinite;
+}
+@keyframes session-spin { to { transform: rotate(360deg) } }
 .prompt {
   width: min(400px, 92vw);
   max-width: none;
@@ -3573,6 +3599,7 @@ body:has(main:not([hidden])) {
   overflow-wrap: anywhere;
   line-height: 1.55;
 }
+#notice p { white-space: pre-line }
 .prompt .danger {
   background: #ffc1b8;
   color: #43140f;

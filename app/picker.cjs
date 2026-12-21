@@ -17,7 +17,7 @@ module.exports = async function pick(parent, options) {
   }
   let dir =
     recent.get(title) ||
-    (folder ? shortcuts.Документы : options.title ? shortcuts.Изображения : shortcuts.Загрузки)
+    (folder || options.filters?.[0].extensions.includes('json') ? shortcuts.Документы : options.title ? shortcuts.Изображения : shortcuts.Загрузки)
   const w = new BrowserWindow({
     parent,
     modal: true,

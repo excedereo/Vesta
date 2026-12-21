@@ -15,16 +15,21 @@ class Turns {
     return this.#running.has(threadId)
   }
 
-  start(threadId, runId) {
+  ownedBy(owner) {
+    return [...this.#running.values()].filter(job => job.owner === owner)
+  }
+
+  start(threadId, runId, owner) {
     if (this.has(threadId)) throw Error('В этом чате уже выполняется задача')
     if (!threadId || !runId) throw Error('Не указан идентификатор задачи')
     const job = {
+      owner,
       threadId,
       runId,
       turnId: null,
       replyReady: false,
       send: (type, data) => {
-        if (this.#running.get(threadId) === job) this.emit('thread', { threadId, runId, type, data })
+        if (this.#running.get(threadId) === job) (owner?.emit ?? this.emit)('thread', { threadId, runId, type, data })
       },
     }
     this.#running.set(threadId, job)

@@ -33,6 +33,8 @@ config.toml
 .codex/
 .vesta/
 profiles/
+orbit/agents/
+Vesta - *.json
 sessions/
 archived_sessions/
 workspace/

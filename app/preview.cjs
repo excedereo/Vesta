@@ -74,6 +74,12 @@ async function metadata(file, root, withItems = false, stale = () => false) {
       const event = record.payload
       if (event.type === 'task_started') {
         turn = event.turn_id
+        if (record.vesta && typeof turn === 'string' && turn.startsWith('vesta-')) {
+          data.imported ??= new Map()
+          data.imported.set(turn, record.vesta)
+          if (record.vesta.tokens != null) data.tokens[turn] = record.vesta.tokens
+          if (record.vesta.context_tokens != null) data.usage = { used: record.vesta.context_tokens, imported: true }
+        }
       } else if (event.type === 'token_count' && event.info) {
         const { total_token_usage, last_token_usage, model_context_window } = event.info
         const total = total_token_usage?.total_tokens

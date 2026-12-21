@@ -209,12 +209,266 @@ wire_api="responses"
     }),
   )
   const loaded = Promise.withResolvers()
+  let exported
+  if (process.env.VESTA_TEST_TRANSFER) {
+    const picker = require.resolve('./app/picker.cjs')
+    require(picker)
+    require.cache[picker].exports = async (_, options) => ({
+      filePaths: [options.properties.includes('openDirectory') ? root : exported],
+    })
+    shell.showItemInFolder = file => { exported = file }
+  }
   app.once('browser-window-created', (_, w) => w.webContents.once('did-finish-load', loaded.resolve))
   require('./app/main.cjs')
   await loaded.promise
   await until(
     "typeof openChat==='function' && !document.querySelector('main').hidden && !loading && models.length>0",
   )
+  if (process.env.VESTA_TEST_TRANSFER) {
+    async function confirm(code, answer = 'accept') {
+      const task = run(code)
+      await until('notice.open')
+      await run("notice.close('" + answer + "')")
+      return task
+    }
+    await run("act('mode:read'); act('model:gpt-5.1'); changeEffort('high')")
+    const png = fs.readFileSync(path.join(__dirname, 'app/build-resources/icon.png')).toString('base64')
+    await run("addFiles([new File([Uint8Array.fromBase64('" + png + "')], 'preview.png', {type:'image/png'})])")
+    const original = await send('bravo')
+    gates.get('bravo').resolve()
+    await until('!running && !loading')
+    await contextMenu(original)
+    assert.ok(await run("!!pop.querySelector('[data-action^=\"exportSession:\"]')"))
+    await confirm("command('exportSession')")
+    const data = JSON.parse(fs.readFileSync(exported))
+    assert.equal(data.turns[0].reply, 'REPLY_bravo')
+    assert.ok(data.turns[0].steps.some(s => s.output === 'fixture'))
+    assert.equal(data.turns[0].images.length, 1)
+    assert.equal(data.model, 'gpt-5.1')
+    await confirm("command('importSession')", 'cancel')
+    assert.equal(await run('id'), original)
+    await confirm("command('importSession')")
+    const copy = await run('id')
+    assert.notEqual(copy, original)
+    assert.ok(await run("items.some(x=>x.text==='REPLY_bravo') && items[0].images.length===1 && items.at(-1).steps.some(s=>s.output==='fixture')"))
+    assert.equal(await run('effort'), 'high')
+    assert.equal(requests.length, 1)
+    await run("text.value='VERIFY_SELECTION'; text.oninput(); send()")
+    await until("running?.live?.textContent.includes('REPLY_resume')")
+    gates.get('resume').resolve()
+    await until('!running && !loading')
+    assert.ok(JSON.stringify(resumedRequest.input).includes('REPLY_bravo'))
+    assert.ok(JSON.stringify(resumedRequest.input).includes('TEST_bravo'))
+    await run("$('#brand [popovertarget]').click(); $('[data-mode=orbit] button').click()")
+    await until("!$('#orbit').hidden && !$('#orbit-transition')")
+    await confirm("orbitCommand('importSession')")
+    await until("!!$('.o-answer') && $('.o-answer').innerText.includes('REPLY_bravo')")
+    assert.ok(await run("!!$('.o-images img') && $('.o-archive').textContent.includes('fixture')"))
+    const first = exported
+    await confirm("orbitCommand('exportSession')")
+    assert.notEqual(exported, first)
+    const roundtrip = JSON.parse(fs.readFileSync(exported))
+    assert.equal(roundtrip.turns[0].images.length, 1)
+    assert.equal(roundtrip.turns[0].reply, 'REPLY_bravo')
+    assert.equal(roundtrip.source, 'orbit')
+    await run("$('.o-brand [popovertarget]').click(); $('[data-mode=vesta] button').click()")
+    await until("$('#orbit').hidden && !$('#orbit-transition')")
+    await confirm("command('importSession')")
+    assert.ok(await run("items[0].images.length===1 && items.at(-1).steps.some(s=>s.output==='fixture')"))
+    assert.equal(requests.length, 2)
+    await run("openChat('" + copy + "')")
+    await until("items.some(x=>x.text==='REPLY_resume')")
+    const long = {
+      ...data,
+      turns: Array.from({length: 103}, (_, i) => ({
+        prompt: 'Question ' + i,
+        reply: 'Answer ' + i,
+        tokens: i + 1,
+        steps: [{kind:'commentary',text:'Note ' + i}],
+      })),
+    }
+    fs.writeFileSync(exported, JSON.stringify(long))
+    await confirm("command('importSession')")
+    await until("!historyToken && items.length===206")
+    assert.ok(await run("items[0].text==='Question 0' && items.at(-1).text==='Answer 102'"))
+    await confirm("command('exportSession')")
+    const restored = JSON.parse(fs.readFileSync(exported))
+    assert.equal(restored.turns.length, 103)
+    for (const [i,t] of restored.turns.entries()) {
+      assert.equal(t.prompt, 'Question ' + i)
+      assert.equal(t.reply, 'Answer ' + i)
+      assert.equal(t.tokens, i+1)
+      assert.equal(t.steps[0].text, 'Note ' + i)
+    }
+    const before = await run('id')
+    fs.writeFileSync(exported, '{"turns":[')
+    await assert.rejects(run("command('importSession')"), /JSON/)
+    assert.equal(await run('id'), before)
+    assert.equal(await run("$('#session-progress').open"), false)
+    console.log('PASS session export, cancel, Codex restore, images, activity, continuation and Orbit round trip')
+    return
+  }
+  if (process.env.VESTA_TEST_ORBIT) {
+    const mock = http.createServer(async (req, res) => {
+      if (req.url === '/models') return res.end(JSON.stringify({data: [{id: 'demo/Orbit Demo', context_length: 128000}]}))
+      if (req.url === '/key') return res.end(JSON.stringify({data: {
+        usage: 2, limit: 5, limit_remaining: 3, usage_daily: .12, usage_weekly: .85, usage_monthly: 1.75,
+        free_model_daily_requests: { remaining: 45, limit: 50 },
+      }}))
+      if (req.url === '/credits') return res.end(JSON.stringify({data: {total_credits: 12.5, total_usage: 2.25}}))
+      for await (const _ of req) {}
+      res.writeHead(200, {'Content-Type':'text/event-stream'})
+      res.write('data: {"choices":[{"delta":{"content":"**Ответ**"}}]}\n\n')
+      await wait(100)
+      const content = ' можно сделать короче. Вот как я бы оформила заметку для команды.\n\n' +
+        '**Обновление Orbit**\n\nБаланс OpenRouter теперь виден в боковой панели. Нажми на кольцо рядом с ним, чтобы посмотреть расходы.\n\n' +
+        '| Показатель | Что показывает |\n| --- | --- |\n| Баланс | Средства на аккаунте |\n| Кольцо | Остаток бюджета в процентах |\n\n' +
+        'В конце я бы оставила одну подсказку про обновление данных.'
+      res.end('data: ' + JSON.stringify({choices:[{delta:{content}}], usage:{total_tokens:49072,cost:0.001}}) + '\n\ndata: [DONE]\n\n')
+    })
+    await new Promise(resolve => mock.listen(0, '127.0.0.1', resolve))
+    require('./app/orbit-api.cjs').endpoints.set('OpenRouter','http://127.0.0.1:' + mock.address().port)
+    const shot = async name => {
+      if (!process.env.VESTA_ORBIT_SHOTS) return
+      win.setOpacity(0)
+      win.showInactive()
+      await wait(520)
+      fs.writeFileSync(path.join(process.env.VESTA_ORBIT_SHOTS, name + '.png'), (await win.webContents.capturePage()).toPNG())
+    }
+    const primary = win
+    const { views } = require('./app/app-windows.cjs')
+    const view = views.get(primary.webContents)
+    const sprite = require('electron').nativeImage.createFromPath(path.join(__dirname, 'app/orbit-icons.png'))
+    const { width, height } = sprite.getSize()
+    assert.equal(width, height * 11)
+    const bitmap = sprite.toBitmap()
+    // Sample the V, the transparent gaps and the ring along the centerline.
+    const alpha = y => bitmap[4 * (width * y + height / 2) + 3]
+    assert.deepEqual([164, 173, 185, 196, 209].map(alpha), [255, 0, 255, 0, 255])
+    const pickMode = async mode => {
+      const brand = mode === 'orbit' ? '#brand' : '.o-brand'
+      await run(`$('${brand} [popovertarget]').click()`)
+      assert.ok(await run(`$('#mode-picker').matches(':popover-open') && $('[data-mode=${mode}] button').getAttribute('aria-checked')==='false'`))
+      await run(`$('[data-mode=${mode}] button').click()`)
+    }
+    await run("text.value='Vesta draft';text.oninput();$('#brand [popovertarget]').click()")
+    await shot('Mode-picker')
+    assert.ok(await run("$('#orbit').hidden && $('#mode-picker').matches(':popover-open')"))
+    const sizes = await run("Array.from(document.querySelectorAll('#mode-picker [role=menuitemradio] svg:first-child path:first-child'), p=>p.getBoundingClientRect().width)")
+    assert.ok(sizes[0] > 0 && Math.abs(sizes[0] - sizes[1]) < .01)
+    const openWindow = async (target, mode) => {
+      const created = Promise.withResolvers()
+      app.once('browser-window-created', (_, child) => child.webContents.once('did-finish-load', created.resolve))
+      await run(`$('${target}').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true,clientX:104,clientY:146}))`)
+      assert.ok(await run("$('#window-menu').matches(':popover-open')"))
+      await run("$('#window-menu button').click()")
+      await created.promise
+      await until("typeof openChat === 'function'")
+      await until(mode === 'orbit' ? "!$('#orbit').hidden" : "!$('main').hidden && !loading")
+      assert.equal(views.get(win.webContents).mode, mode)
+      assert.equal(views.size, 2)
+      const other = win
+      if (mode === 'vesta') {
+        await send('alpha')
+        win = primary
+        await send('bravo')
+        gates.get('alpha').resolve()
+        win = other
+        await until('!running')
+        assert.ok(await run("!$('#content').textContent.includes('REPLY_bravo')"))
+      }
+      win = primary
+      if (mode === 'orbit') assert.equal(await run('text.value'), 'Vesta draft')
+      assert.equal(view.mode, 'vesta')
+      const closed = Promise.withResolvers()
+      other.once('closed', closed.resolve)
+      other.close()
+      await closed.promise
+      assert.equal(views.size, 1)
+      if (mode === 'vesta') {
+        assert.ok(await run("running.live.textContent.includes('REPLY_bravo')"))
+        gates.get('bravo').resolve()
+        await until('!running')
+        assert.deepEqual(requests, ['alpha', 'bravo'])
+        await run("text.value='Vesta draft';text.oninput()")
+      }
+    }
+    await openWindow('[data-mode=orbit]', 'orbit')
+    await openWindow('#brand [popovertarget]', 'vesta')
+    await pickMode('orbit')
+    await until("!$('#orbit-transition') && !$('#orbit').hidden && $('#o-current').textContent==='Orbit'")
+    assert.ok(await run("$('.o-welcome .orbit-band').getTotalLength()>60 && getComputedStyle($('.o-welcome .orbit-mark')).visibility==='visible'"))
+    assert.ok(await run("!$('#orbit-flight') && !$('#brand .logo').style.visibility"))
+    await shot('Orbit')
+    await run("$('#o-connection').click();$('#o-key input').value='dummy-token';$('#o-dialog form').requestSubmit()")
+    await until("!$('#o-dialog').open && $('#o-connection').textContent.includes('$10.25')")
+    assert.equal(await run("$('#o-quota').textContent"), '60%')
+    await run("$('[data-orbit=add]').click()")
+    await shot('Orbit-agent')
+    await run("$('#o-dialog [name=name]').value='Редактор';$('#o-dialog form').requestSubmit()")
+    await until("!$('#o-dialog').open && $('#o-current').textContent==='Редактор'")
+    await run("$('[data-orbit=model]').click()")
+    await until("!!$('.o-models [data-model]')")
+    await run("$('.o-models [data-model] button:last-child').click()")
+    await until("!$('#o-dialog').open && $('[data-orbit=model]').textContent==='Orbit Demo'")
+    await run("$('[data-orbit=memory]').click();$('#o-dialog textarea').value='Пиши кратко';$('#o-dialog form').requestSubmit()")
+    await until("!$('#o-dialog').open")
+    await run("$('#o-prompt').value='Проверь текст для **Orbit** и сделай его покороче';$('#o-prompt').oninput();$('#o-preview').click()")
+    assert.ok(await run("$('#o-highlight b').textContent==='Orbit' && $('#o-highlight').offsetHeight === $('#o-prompt').offsetHeight"))
+    await run("$('[data-orbit=submit]').click()")
+    await until("$('.o-meta')?.textContent.includes('0.001')")
+    assert.ok(await run("$('#o-highlight').hidden && $('.o-turn .mine b').textContent==='Orbit' && getComputedStyle($('.o-answer th')).fontWeight==='600'"))
+    assert.equal(await run("$('.o-answer b').textContent"),'Ответ')
+    assert.equal(await run("$('#o-context').textContent"), '49k / 128k')
+    await run("$('#o-context').click()")
+    assert.equal(await run("$('#o-context').textContent.replaceAll('\\u00a0', ' ')"), '49 072 / 128 000 · 38.3%')
+    assert.ok(await run("Math.abs(parseFloat($('#o-context i').style.width)-38.34)<0.01"))
+    await shot('Orbit-chat')
+    await run("$('#o-quota').click()")
+    await until("$('#o-usage').matches(':popover-open') && $('#o-usage').textContent.includes('$3 / $5')")
+    await shot('Orbit-usage')
+    await run("$('#o-usage').hidePopover(); $('#panel').click()")
+    assert.ok(await run("$('#orbit').classList.contains('o-folded') && $('#tools').offsetHeight > 0"))
+    await run("command('search')")
+    assert.ok(await run("document.activeElement === $('#o-find')"))
+    await run("command('search'); $('#back').click()")
+    await until("!$('.o-answer') && !$('#forward').disabled")
+    await run("$('#forward').click()")
+    await until("!!$('.o-answer b')")
+    assert.equal(view.mode, 'orbit')
+    await run("$('#o-prompt').value='Orbit draft';$('#o-prompt').oninput()")
+    await pickMode('vesta')
+    await until("!$('#orbit-transition') && $('#orbit').hidden")
+    assert.ok(await run("!$('#orbit-flight') && getComputedStyle($('#brand .logo')).visibility==='visible'"))
+    assert.equal(await run('text.value'), 'Vesta draft')
+    assert.equal(view.mode, 'vesta')
+    await pickMode('orbit')
+    await until("!$('#orbit-transition') && !$('#orbit').hidden && $('#o-prompt').value==='Orbit draft'")
+    await run("$('#o-agents button').click()")
+    await until("!$('#o-prompt').value && !$('#o-chats button')")
+    await run("$('#o-agents .o-row:last-child button').click()")
+    await until("$('#o-prompt').value==='Orbit draft' && !!$('.o-answer b')")
+    const restored = Promise.withResolvers()
+    win.webContents.once('did-finish-load', restored.resolve)
+    win.webContents.reload()
+    await restored.promise
+    await until("!document.querySelector('#orbit').hidden && !!document.querySelector('.o-answer b')")
+    assert.ok(await run("$('main').hidden && $('#o-current').textContent==='Редактор'"))
+    assert.ok(await run("$('#o-context').textContent.includes('38.3%')"))
+    await run("$('[data-orbit=memory]').click()")
+    assert.equal(await run("$('#o-dialog textarea').value"),'Пиши кратко')
+    await run("$('#o-dialog').close()")
+    await pickMode('vesta')
+    await until("!$('#orbit-transition') && !$('main').hidden && !loading && $('#orbit').hidden")
+    const bridge = await require('./app/orbit-desktop.cjs').desktop(new AbortController(), () => {})
+    try {
+      assert.equal(bridge.spec.name, 'desktop')
+      assert.equal(JSON.parse((await bridge.execute({ action:'finish' }))[0].text).ok, true)
+    } finally { bridge.close() }
+    mock.close()
+    console.log('PASS Orbit connection, agents, catalog, memory, streamed Markdown, costs and isolated drafts')
+    return
+  }
   const quotaStates = await run(`(() => {
     const row = document.createElement('div')
     row.className = 'account-row'
@@ -667,7 +921,8 @@ wire_api="responses"
   assert.notEqual(a, b)
   assert.equal(await run("document.querySelectorAll('nav .working').length"), 2)
   await contextMenu(a)
-  assert.equal(await run("pop.querySelectorAll('button:disabled').length"), 2)
+  assert.deepEqual(await run("Array.from(pop.querySelectorAll('button:disabled'), b=>b.dataset.action.split(':')[0])"),
+    ['fork', 'exportSession', 'deleteChat'])
   await run('hide()')
   assert.ok(await run("document.querySelector('#profile').disabled"))
   win.close()
