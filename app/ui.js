@@ -39,7 +39,6 @@ function row(parent, text, action) {
 const esc = (s) =>
   String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 const paths = {
-  eye: 'M2 12Q12 -3 22 12Q12 27 2 12ZM9 12a3 3 0 1 1 6 0a3 3 0 1 1-6 0',
   slides: 'M6 3H18M5 7H19Q22 7 22 10V18Q22 21 19 21H5Q2 21 2 18V10Q2 7 5 7Z',
   archive: 'M3 4H21V9H3ZM5 9V20H19V9M10 13H14',
   grid: 'M3 4H21V20H3ZM3 10H21M9 10V20M3 15H21',
@@ -611,6 +610,10 @@ function updateComputer() {
   button.title = title
   button.setAttribute('aria-label', title)
 }
+const markdownIcon =
+  '<svg viewBox="0 0 20 16" fill="none" stroke="currentColor" aria-hidden="true">' +
+  '<rect x="1" y="1.5" width="18" height="13" rx="2.5" stroke-width="1.25"/>' +
+  '<path d="M4 11V5l3 3.5L10 5v6M14.5 5v6m-2.25-2.4L14.5 11l2.25-2.4" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 function tools() {
   if (reasoning.matches(':popover-open')) reasoning.hidePopover()
   const m = models.find((x) => x.model === model)
@@ -628,8 +631,8 @@ function tools() {
     '<button id="computer" data-action="computer">' +
     I('monitor') +
     '</button>' +
-    '<button id="preview-toggle" aria-controls="draft-preview" aria-pressed="' + previewEnabled +
-    '" aria-label="Предпросмотр Markdown" title="Предпросмотр Markdown (Ctrl+Shift+M)">' + I('eye') + '</button>' +
+    '<button id="preview-toggle" aria-controls="draft-text" aria-pressed="' + previewEnabled +
+    '" aria-label="Подсветка Markdown" title="Подсветка Markdown (Ctrl+Shift+M)">' + markdownIcon + '</button>' +
     gap +
     '<button id="model" ' +
     (m?.efforts.length ? 'popovertarget="reasoning" aria-haspopup="dialog"' : 'data-action="model"') +
@@ -1372,7 +1375,6 @@ function openMessageLink(event) {
   fileView.open(button.dataset.url, img.src, img.alt)
 }
 $('#content').addEventListener('click', openMessageLink)
-$('#draft-preview').addEventListener('click', openMessageLink)
 $('#attachments').addEventListener('click', openMessageLink)
 function enlargeImage(img) {
   const full = viewer.querySelector('img')
@@ -2439,25 +2441,71 @@ async function compactNow() {
   running = null
   tools()
 }
-const draftPreview = $('#draft-preview')
+const highlight = $('#draft-highlight')
 let previewEnabled = getPref('markdownPreview', false)
-let previewFrame = 0
-function refreshPreview() {
-  cancelAnimationFrame(previewFrame)
-  if (!previewEnabled || !text.value.trim() || !commands.hidden) {
-    draftPreview.hidden = true
-    draftPreview.replaceChildren()
-    return
+
+// Keep every source character in the mirror. Editing, selection and undo stay native.
+function highlightDraft(source) {
+  const marker = (value) => '<span class="md-marker">' + esc(value) + '</span>'
+  const tags = { '**': 'b', '*': 'em', '~~': 's' }
+  const tokens = /\\[\\*~\x60[\]]|\x60([^\x60]+)\x60|(!?\[)([^\]]+)\]\(((?:[^()]|\([^()]*\))+)\)|https?:\/\/[^\s<>"\x60*]+|\*\*|~~|\*/gi
+  let fenced = false
+  return source.split('\n').map((line) => {
+    if (/^\s*\x60{3}/.test(line)) {
+      fenced = !fenced
+      return marker(line)
+    }
+    if (fenced) return '<span class="md-code">' + esc(line) + '</span>'
+    const prefix = line.match(/^(?:#{1,6} |>\s?|[-*] |\d+\. )/)?.[0] || ''
+    const parts = []
+    const open = []
+    let pos = prefix.length
+    tokens.lastIndex = pos
+    for (const match of line.matchAll(tokens)) {
+      const [raw, code, bracket, label, url] = match
+      parts.push(esc(line.slice(pos, match.index)))
+      pos = match.index + raw.length
+      if (code) {
+        parts.push(marker('\x60'), '<span class="md-code">', esc(code), '</span>', marker('\x60'))
+      } else if (bracket) {
+        parts.push(marker(bracket), '<span class="md-link">', esc(label), '</span>', marker('](' + url + ')'))
+      } else if (tags[raw]) {
+        const tag = tags[raw]
+        if (open.at(-1)?.raw === raw && !/\s/.test(line[match.index - 1])) {
+          parts[open.pop().index] = marker(raw) + '<' + tag + '>'
+          parts.push('</' + tag + '>', marker(raw))
+        } else {
+          if (line[pos] && !/\s/.test(line[pos]) && !open.some(t => t.raw === raw))
+            open.push({ raw, index: parts.length })
+          parts.push(raw)
+        }
+      } else if (raw.startsWith('\\')) parts.push(esc(raw))
+      else parts.push('<span class="md-link">', esc(raw), '</span>')
+    }
+    const body = parts.join('') + esc(line.slice(pos))
+    if (prefix.startsWith('#')) return marker(prefix) + '<b>' + body + '</b>'
+    if (prefix.startsWith('>')) return marker(prefix) + '<span class="md-quote">' + body + '</span>'
+    return (prefix ? marker(prefix) : '') + body
+  }).join('\n')
+}
+function syncDraftScroll() {
+  if (!highlight.hidden) {
+    highlight.scrollTop = text.scrollTop
+    highlight.scrollLeft = text.scrollLeft
   }
-  previewFrame = requestAnimationFrame(() => {
-    const atEnd = !draftPreview.hidden &&
-      draftPreview.scrollHeight - draftPreview.clientHeight - draftPreview.scrollTop < 8
-    const template = document.createElement('template')
-    template.innerHTML = draftHTML(text.value)
-    patchMarkdown(draftPreview, template.content, false)
-    draftPreview.hidden = false
-    if (atEnd && text.selectionEnd === text.value.length) draftPreview.scrollTop = draftPreview.scrollHeight
-  })
+}
+text.addEventListener('scroll', syncDraftScroll)
+new ResizeObserver(syncDraftScroll).observe(text)
+function refreshPreview() {
+  const source = text.value
+  const html = previewEnabled && commands.hidden && /[*~\x60>#]|\]\(|https?:\/\/|^(?:-|\d+\.) /im.test(source)
+    ? highlightDraft(source) : ''
+  highlight.hidden = !html.includes('<')
+  if (highlight.hidden) highlight.replaceChildren()
+  else {
+    highlight.innerHTML = html
+    syncDraftScroll()
+  }
 }
 function togglePreview() {
   previewEnabled = !previewEnabled
@@ -2478,7 +2526,7 @@ text.oninput = (event) => {
 }
 text.onkeydown = (e) => {
   if (e.isComposing) return
-  if ((e.ctrlKey && e.shiftKey && e.code === 'KeyM') || (e.key === 'Escape' && !draftPreview.hidden)) {
+  if ((e.ctrlKey && e.shiftKey && e.code === 'KeyM') || (e.key === 'Escape' && !highlight.hidden)) {
     e.preventDefault()
     e.stopPropagation()
     if (!e.repeat) togglePreview()

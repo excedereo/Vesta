@@ -1262,8 +1262,8 @@ dialog[open] h2::before {
     border-radius: 10px;
     margin: 10px 0;
   }
-  :is(.mine, #draft-preview) > :first-child { margin-top: 0 }
-  :is(.mine, #draft-preview) > :last-child { margin-bottom: 0 }
+  .mine > :first-child { margin-top: 0 }
+  .mine > :last-child { margin-bottom: 0 }
   .table-scroll {
     max-width: 100%;
     overflow: auto;
@@ -1855,11 +1855,17 @@ dialog[open] h2::before {
   #profile small {
     text-transform: capitalize;
   }
+  #box :is(textarea, #draft-highlight) {
+    font: 400 13.5px/1.5 Onest, sans-serif;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    overflow: auto;
+    padding: 1px 3px 3px;
+  }
   #box textarea {
+    position: relative;
     field-sizing: content;
     min-height: calc(2lh + 4px);
-    padding: 1px 3px 3px;
-    font-weight: 400;
   }
   #box #mode {
     max-width: 38%;
@@ -3049,23 +3055,39 @@ body:has(main:not([hidden])) {
   #box {
     position: relative;
   }
-  #draft-preview {
-    font: 400 13.5px/1.65 'Onest', sans-serif;
-    max-height: min(220px, 26vh);
-    overflow: auto;
-    margin: 0 0 9px;
-    background: #202020;
-    padding: 10px 13px;
-    border-radius: 11px;
-    scrollbar-width: thin;
-    scrollbar-color: #494949 transparent;
+  .draft-editor { position: relative }
+  #draft-highlight {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    user-select: none;
+    scrollbar-color: transparent transparent;
   }
+  #draft-highlight::after { content: '\200b' }
+  #draft-highlight:not([hidden]) + textarea {
+    color: transparent;
+    caret-color: #fff;
+  }
+  #draft-highlight:not([hidden]) + textarea::selection {
+    color: transparent;
+    background: #55bfa84d;
+  }
+  /* Use a stroke to preserve the textarea's glyph advances and line breaks. */
+  #draft-highlight b { font-weight: inherit; -webkit-text-stroke: .7px; color: white }
+  #draft-highlight .md-marker {
+    color: #9298a4;
+    -webkit-text-stroke: 0;
+    font-style: normal;
+  }
+  #draft-highlight .md-link { color: var(--a) }
+  #draft-highlight .md-code { color: #edd4ac; background: #ffffff0b; border-radius: 3px }
+  #draft-highlight .md-quote { color: #becac9 }
   #box:has(textarea:placeholder-shown) #preview-toggle { display: none }
-  #preview-toggle { color: #aaa }
-  #preview-toggle[aria-pressed=true] { color: var(--accent) }
-  #box:has(#draft-preview:not([hidden])) :is(#attachments, textarea) {
-    max-height: min(135px, 15vh);
-  }
+  #preview-toggle { color: #aaa; padding-inline: 4px }
+  #preview-toggle svg { width: 20px; height: 16px }
+  #preview-toggle[aria-pressed=true] { color: var(--a) }
+  #preview-toggle[aria-pressed=true] rect { fill: currentColor }
+  #preview-toggle[aria-pressed=true] path { stroke: #172b29 }
   #send,
   #stop {
     display: grid;

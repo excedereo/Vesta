@@ -96,8 +96,10 @@
               <div id="box">
                 <div id="commands" role="listbox" aria-label="Команды" hidden></div>
                 <div id="attachments"></div>
-                <div id="draft-preview" class="reply" role="region" aria-label="Предпросмотр сообщения" hidden></div>
-                <textarea rows="2" placeholder="Напиши сообщение…" aria-label="Сообщение"></textarea>
+                <div class="draft-editor">
+                  <div id="draft-highlight" aria-hidden="true" hidden></div>
+                  <textarea id="draft-text" rows="2" placeholder="Напиши сообщение…" aria-label="Сообщение"></textarea>
+                </div>
                 <div class="tools"></div>
               </div>
               <div class="line"></div>

@@ -332,18 +332,27 @@ wire_api="responses"
     await push('1. **Разметка**\n2. Ссылки\n\n> Готово')
     assert.ok(await run("$('.incoming p')===firstBlock && $('.incoming ol li b') && !!$('.incoming blockquote')"))
     await run("text.value=" + JSON.stringify(draft) + "; text.oninput();text.setSelectionRange(3,5);$('#preview-toggle').click()")
-    await until("!!$('#draft-preview .file-card')")
-    assert.deepEqual(await run("[text.value,text.selectionStart,text.selectionEnd,$('#draft-preview b').textContent]"),
-      [draft,3,5,'Добавь'])
+    assert.deepEqual(await run("[text.value,text.selectionStart,text.selectionEnd,highlight.textContent,$('#draft-highlight b').textContent]"),
+      [draft,3,5,draft,'Добавь'])
+    assert.ok(await run("getComputedStyle($('#preview-toggle rect')).fill === getComputedStyle($('#preview-toggle')).color"))
+    assert.ok(await run("highlight.offsetHeight === text.offsetHeight && !!$('#draft-highlight .md-link')"))
     await run("text.value+='\\n\\n*Курсив* и ~~правки~~';text.oninput()")
-    await until("!!$('#draft-preview em') && !!$('#draft-preview s')")
-    await run("$('#draft-preview .file-card').click()")
-    await until("$('.file-body pre')?.textContent === 'Пример текста'")
-    await run("closeDrawer()")
+    assert.ok(await run("!!$('#draft-highlight em') && !!$('#draft-highlight s')"))
+    const mixed = '# Тест\n**Привет** *курсив* ~~строка~~ \x60код\x60\n\n> цитата\n' +
+      ('**жирный** слово '.repeat(24) + '\n').repeat(6) +
+      '\x60\x60\x60js\n**без разметки**\n\x60\x60\x60\n<img src=x onerror=alert(1)>\n'
+    await run("text.value=" + JSON.stringify(mixed) + ";text.oninput();text.scrollTop=text.scrollHeight")
+    await until("highlight.scrollTop===text.scrollTop && text.scrollTop>0")
+    assert.ok(await run("!highlight.querySelector('img') && highlight.textContent===text.value"))
+    assert.ok(await run("highlight.scrollHeight===text.scrollHeight && highlight.clientWidth===text.clientWidth"))
+    await run("$('#preview-toggle').click()")
+    assert.ok(await run("highlight.hidden && getComputedStyle($('#preview-toggle rect')).fill==='none'"))
+    await run("text.onkeydown(new KeyboardEvent('keydown',{code:'KeyM',shiftKey:true,ctrlKey:true}))")
+    assert.ok(await run("!highlight.hidden && text.value===highlight.textContent"))
     assert.ok(await run("!draftHTML('<img onerror=alert(1)> [x](javascript:alert(1))').includes('<img')"))
     assert.ok(await run("!draftHTML('[x](javascript:alert(1))').includes('data-url')"))
     await run("text.value=''; text.oninput()")
-    assert.ok(await run('draftPreview.hidden && !draftPreview.childElementCount'))
+    assert.ok(await run('highlight.hidden && !highlight.childElementCount'))
     const result = { id: 'm', text: response, pictures: stream.imageLines.get('m').pictures }
     await run("running.receive('messageEnd'," + JSON.stringify(result) + ")")
     assert.ok(await run("$('.incoming p')===firstBlock && $('.incoming table')===tableBlockNode && !$('.incoming .md-flow')"))
@@ -351,8 +360,8 @@ wire_api="responses"
     if (process.env.VESTA_MARKDOWN_SCREENSHOT) {
       win.setOpacity(0)
       win.showInactive()
-      await run("running=null;files=[{name:'План выпуска.pdf',path:"+JSON.stringify(file)+"}];tools()")
-      const sample = '**Сравни** две версии и отметь изменения в \x600.3.0\x60.\\n\\n- Что уже готово?\\n- Что ещё проверить?'
+      await run("running=null;tools()")
+      const sample = '**Дарова** паца\\nСравни *две версии* и отметь изменения в \x600.3.0\x60.'
       await run("text.value='" + sample + "';text.oninput();text.blur()")
       await wait(450)
       const rect = await run("(() => {const r=$('#box').getBoundingClientRect();return {x:Math.floor(r.x)-12,y:Math.floor(r.y)-8,width:Math.ceil(r.width)+24,height:Math.ceil(r.height)+16}})()")
@@ -360,15 +369,15 @@ wire_api="responses"
     }
     const raw = '**TEST_alpha**\n\n[Сайт](https://example.com)'
     await run("running=null;files=[];tools();text.value=" + JSON.stringify(raw) + ";text.oninput()")
-    await until("!!$('#draft-preview b')")
+    await until("!!$('#draft-highlight b')")
     await run('send()')
     await until("running?.turn && running.live.textContent.includes('REPLY_alpha')")
     assert.ok(attachmentRequest.includes(JSON.stringify(raw)))
-    assert.ok(await run("draftPreview.hidden && $('.outgoing .mine b').textContent === 'TEST_alpha'"))
+    assert.ok(await run("highlight.hidden && $('.outgoing .mine b').textContent === 'TEST_alpha'"))
     gates.get('alpha').resolve()
     await until('!running && !loading')
     assert.equal(await run("items.find(i=>i.user).text"), raw)
-    console.log('PASS streaming Markdown, partial delimiters, stable blocks, local images, draft preview and file cards')
+    console.log('PASS streaming Markdown, inline draft highlighting, caret selection, scrolling, original text and file cards')
     return
   }
   if (process.env.VESTA_TEST_PREVIEW) {

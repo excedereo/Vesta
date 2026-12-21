@@ -1,4 +1,4 @@
-:is(#content, #draft-preview) .file-card {
+#content .file-card {
   width: 100%;
   margin: 10px 0;
   padding: 11px;
@@ -10,7 +10,7 @@
   line-height: 19px;
   transition: background .16s, border-color .16s;
 }
-:is(#content, #draft-preview) .file-card:hover {
+#content .file-card:hover {
   background: #282828;
   border-color: #444;
 }
