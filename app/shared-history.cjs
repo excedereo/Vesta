@@ -2,6 +2,7 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const { DatabaseSync } = require('node:sqlite')
 const { transcriptPath } = require('./preview.cjs')
+const { chatTitle, isGreeting } = require('./chat-title.cjs')
 
 function latest(files, pattern) {
   return files.filter(name => pattern.test(name)).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0]
@@ -70,6 +71,47 @@ async function sharedIndex(entries, active, homes, shared) {
   return selected
 }
 
+// Read the opening exchange from the most complete local projection. Skip tool
+// output and image payloads, and keep the preview if the index isn't ready yet.
+function refineTitles(entries, sources) {
+  const groups = new Map()
+  for (const [id, source] of sources) {
+    const entry = entries.get(id)
+    if (entry?.titleSeed == null || !source.offset) continue
+    if (!groups.has(source.file)) groups.set(source.file, [])
+    groups.get(source.file).push(entry)
+  }
+  for (const [file, group] of groups) {
+    let db
+    try {
+      db = new DatabaseSync(file, { readOnly: true })
+      const read = db.prepare(
+        "SELECT item_type, CASE WHEN length(CAST(item_json AS BLOB)) <= 131072 THEN item_json END AS body " +
+        "FROM thread_items WHERE thread_id=? AND item_type IN ('userMessage','agentMessage') ORDER BY rollout_ordinal LIMIT 16",
+      )
+      for (const entry of group) {
+        let prompt = entry.titleSeed
+        for (const row of read.iterate(entry.id)) {
+          if (!row.body) continue
+          const item = JSON.parse(row.body)
+          if (row.item_type === 'userMessage') {
+            if (!prompt || isGreeting(prompt)) {
+              const text = item.content?.find(part => part.type === 'text')?.text
+              if (text) prompt = text
+            }
+          } else if (item.phase !== 'commentary' && item.text && prompt && !isGreeting(prompt)) {
+            entry.title = chatTitle(prompt, item.text)
+            entry.titleSeed = undefined
+            break
+          }
+        }
+      }
+    } catch {
+      // Older versions may lack the item index.
+    } finally { db?.close() }
+  }
+}
+
 function sharedPage(source, id, cursor, limit) {
   const db = new DatabaseSync(source.file, { readOnly: true })
   try {
@@ -96,4 +138,4 @@ function sharedPage(source, id, cursor, limit) {
   }
 }
 
-module.exports = { sharedIndex, sharedPage }
+module.exports = { sharedIndex, sharedPage, refineTitles }

@@ -11,10 +11,7 @@ function startOrbit() {
   const visits = []
   let position = -1, spending, highlightInput
   function title(c) {
-    if (!c) return 'Новый чат'
-    const first = c.title.split(/\r?\n/).map(s => s.trim()).find(s => s && !/^(ты|я|user|assistant):?$/i.test(s))
-    return (first || c.title).replace(/^#{1,6}\s+/, '').replace(/(\*\*|~~|`)(.+?)\1/g, '$2')
-      .replace(/!?\[([^\]]+)\]\([^)]+\)/g, '$1')
+    return c?.title || 'Новый чат'
   }
   const favorites = new Set(getPref('orbit.favorites', []))
   const money = n => n == null ? '—' : '$' + Number(n.toFixed(5))
@@ -41,6 +38,7 @@ function startOrbit() {
         <div class="o-flex o-heading">Недавние${button('importSession','import','','Импортировать сессию')}</div>
         <div id="o-chats"></div>
         <div id="o-session-menu" popover>
+          ${button('rename','new','Переименовать')}
           ${button('exportSession','export','Экспортировать сессию…')}
           ${button('delete','trash','Удалить чат')}
         </div>
@@ -121,10 +119,10 @@ function startOrbit() {
     root.onclick = e => {
       if (e.target.closest('#o-session-menu')) $('#o-session-menu').hidePopover()
       if (e.target.matches('.o-images img')) return enlargeImage(e.target)
-      const link = e.target.closest('.chat-link')
+      const link = e.target.closest('.chat-link, .file-card')
       if (link) {
         e.preventDefault()
-        if (/^https?:\/\//i.test(link.dataset.url)) call('link', link.dataset.url).catch(error)
+        call('link', link.dataset.url).catch(error)
         return
       }
       const target = e.target.closest('[data-orbit]')
@@ -362,6 +360,11 @@ function startOrbit() {
     } finally { early.length = 0; submitting = false; controls() }
   }
   client.on((type, data) => {
+    if (type === 'orbitTitle' && state && agent) {
+      const row = state.chats.find(c => c.id === data.id)
+      if (row) { row.title = data.title; sidebar() }
+      return
+    }
     if (type === 'orbitKey' && state && agent) {
       state.keys = state.keys.filter(k => k !== data.provider)
       if (data.saved) state.keys.push(data.provider)
@@ -859,6 +862,13 @@ function startOrbit() {
         }
         controls()
         break
+      case 'rename': {
+        const row = state.chats.find(c => c.id === id)
+        if (!row) return
+        const name = await editChatTitle(row.title)
+        if (name) await api('rename', { id, title: name })
+        return
+      }
       case 'delete':
         if (await ask('Удалить чат?', 'Переписку нельзя будет восстановить.', 'Удалить', true)) {
           state = await api('delete', { id })

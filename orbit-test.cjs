@@ -7,6 +7,46 @@ const path = require('node:path')
 const { Orbit } = require('./app/orbit.cjs')
 const { endpoints } = require('./app/orbit-api.cjs')
 const transfer = require('./app/session-transfer.cjs')
+const { chatTitle } = require('./app/chat-title.cjs')
+
+test('Chat titles prefer the task over greetings, attachment wrappers and link destinations', () => {
+  assert.equal(chatTitle('Привет!\nДавай добавим **импорт сессий**, чтобы продолжить диалог'), 'Добавить импорт сессий')
+  assert.equal(chatTitle('# Files mentioned by the user:\n## задача.docx:\nC:/Документы/задача.docx\n## My request:\nПроверь отчёт.'), 'Проверить отчёт')
+  assert.equal(chatTitle('Можешь проверить [проект](https://example.org)?'), 'Проверить проект')
+  assert.equal(chatTitle('https://github.com/example/Project'), 'Project')
+  assert.equal(chatTitle('привет.ку Здарова'), 'Приветствие')
+  assert.equal(chatTitle('Ку! Привет! Проверь макет'), 'Проверить макет')
+  assert.equal(chatTitle('Что за стиль?', 'Это **Pixel Art**.'), 'Стиль · Pixel Art')
+  assert.equal(chatTitle('Несколько строк\nна другом языке\nПереведи текст, важно сохранить смысл', 'Куплет 1'), 'Перевод песни')
+  assert.ok(chatTitle('Очень длинный запрос '.repeat(20)).length <= 48)
+})
+
+test('Orbit upgrades only legacy prompt titles and preserves explicit titles across restart', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-titles-'))
+  let orbit = new Orbit(root, {})
+  t.after(() => {
+    orbit.db.close()
+    fs.rmSync(root, {recursive:true, force:true})
+  })
+  const prompt = 'Слушай, можешь проверить отчёт?'
+  for (const [id, title, imported] of [['old', prompt, null], ['named', 'Мой отчёт', null], ['copy', prompt, '{}']]) {
+    orbit.run('INSERT INTO chats VALUES (?,?,?,?)', id, 'orbit', title, 123)
+    orbit.run('INSERT INTO turns (chat,prompt,reply,imported) VALUES (?,?,?,?)', id, prompt, 'Да', imported)
+  }
+  orbit.db.exec('PRAGMA user_version=0')
+  orbit.db.close()
+  orbit = new Orbit(root, {})
+  const title = id => orbit.get('SELECT title FROM chats WHERE id=?', id).title
+  assert.equal(title('old'), 'Проверить отчёт')
+  assert.equal(title('named'), 'Мой отчёт')
+  assert.equal(title('copy'), prompt)
+  await assert.rejects(orbit.action({op:'rename', id:'old', title:'  '}), /название/)
+  await orbit.action({op:'rename', id:'old', title:prompt})
+  orbit.db.close()
+  orbit = new Orbit(root, {})
+  assert.equal(title('old'), prompt)
+  assert.equal(orbit.get("SELECT updated FROM chats WHERE id='old'").updated, 123)
+})
 
 test('Orbit keeps key caps and account credits separate and invalidates usage on key changes', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-credit-'))
@@ -159,6 +199,16 @@ test('Orbit isolates providers, agents, tools, pending turns and saved history',
   assert.doesNotMatch(JSON.stringify(seen.at(-1)), /Запись A|token-private/)
   assert.deepEqual(seen.at(-1).messages.slice(1).map(m => m.content), ['token-visible','Привет','continue'])
   assert.deepEqual(transfer.fromOrbit(orbit, visible.chat), saved)
+  const intro = await send(b, 'Привет!')
+  await intro.done
+  assert.equal(transfer.fromOrbit(orbit, intro.chat).title, 'Приветствие')
+  await (await send(b, 'Проверь макет', intro.chat)).done
+  assert.equal(transfer.fromOrbit(orbit, intro.chat).title, 'Проверить макет')
+  const custom = await send(b, 'Ку')
+  await custom.done
+  await orbit.action({ op:'rename', id:custom.chat, title:'Моя тема' })
+  await (await send(b, 'Проверь макет', custom.chat)).done
+  assert.equal(transfer.fromOrbit(orbit, custom.chat).title, 'Моя тема')
   await orbit.action({ op:'removeAgent', id:b })
   const reopened = new Orbit(root, {}, () => {})
   assert.equal(reopened.state().chats.some(c => c.agent === b), false)

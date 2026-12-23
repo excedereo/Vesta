@@ -1,4 +1,5 @@
 const { spawn } = require('node:child_process')
+const { chatTitle } = require('./chat-title.cjs')
 const path = require('node:path')
 const fs = require('node:fs'),
   readline = require('node:readline')
@@ -95,11 +96,6 @@ class Server {
     }, 1500).unref()
   }
 }
-function previewTitle(preview = '') {
-  const request = (preview || '').split(/## My request(?: for Codex)?:/i).pop()
-  return request.trim().replace(/^>\s*/, '').split(/\r?\n/)[0].slice(0, 180) || 'Новый чат'
-}
-
 // Shared session files do not include Codex's profile-local titles and sections.
 async function sharedLabels(home) {
   const labels = new Map()
@@ -153,11 +149,13 @@ async function history(servers, previousLabels, sharedHome) {
         for (const t of page.data) {
           const prior = previousLabels?.get(t.id)
           const shared = labels?.get(t.id)
+          const named = t.name || shared?.title
           if (!index.has(t.id) || index.get(t.id).updatedAt < t.updatedAt)
             index.set(t.id, {
               id: t.id,
               parent: t.forkedFromId || prior?.parent,
-              title: t.name || shared?.title || prior?.title || previewTitle(t.preview),
+              title: named || prior?.title || chatTitle(t.preview),
+              titleSeed: named ? undefined : prior?.title ? prior.titleSeed : (t.preview || '').slice(0, 4096),
               updatedAt: t.updatedAt,
               recencyAt: t.recencyAt ?? t.updatedAt,
               server,

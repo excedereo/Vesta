@@ -97,7 +97,7 @@ const I = (k) =>
         '"/></svg>'
 const icon = (action, k, title) =>
     '<button class="icon" data-action="' +
-    action +
+    esc(action) +
     '" title="' +
     title +
     '" aria-label="' +
@@ -118,6 +118,15 @@ const getPref = (k, fallback) => {
   }
 }
 const pref = (k, v) => localStorage.setItem('vesta.' + k, JSON.stringify(v))
+let chatFolders = new ChatFolders(getPref('chatFolders', {}))
+window.addEventListener('storage', (event) => {
+  if (event.key !== 'vesta.chatFolders') return
+  const { draft } = chatFolders
+  chatFolders = new ChatFolders(getPref('chatFolders', {}))
+  if (chatFolders.name(draft)) chatFolders.draft = draft
+  nav()
+  header()
+})
 const quota = new Map()
 const pinned = new Set(getPref('pins', [])),
   folded = new Set(getPref('folded', []))
@@ -447,7 +456,8 @@ const toast = (t) => {
   $('#toast').hidden = false
   timer = setTimeout(() => ($('#toast').hidden = true), 2400)
 }
-const btn = (a, t, cls = '') => '<button class="' + cls + '" data-action="' + esc(a) + '">' + t + '</button>'
+const btn = (a, t, cls = '', attrs = '') =>
+  '<button class="' + cls + '" data-action="' + esc(a) + '"' + attrs + '>' + t + '</button>'
 const jobs = new Map()
 const finished = new Map()
 function taskBadge(key) {
@@ -472,6 +482,7 @@ const rowChat = (c) =>
       '</span>' +
       taskBadge(c.id),
     c.id === id ? 'active' : '',
+    ' draggable="true"',
   )
 $('#brand').innerHTML =
   '<button popovertarget="mode-picker" title="Выбрать режим" aria-haspopup="menu">' + I('logo') + 'Vesta' + I('down') + '</button>' +
@@ -481,7 +492,8 @@ $('#brand').innerHTML =
 $('#create').innerHTML = I('new') + 'Новый чат<kbd>Ctrl N</kbd>'
 $('#search').innerHTML = I('search') + 'Поиск<kbd>Ctrl K</kbd>'
 function nav() {
-  const groups = new Map(),
+  const folders = simple ? new Map() : chatFolders.list(chats),
+    groups = new Map(),
     recent = [],
     pins = []
   for (const c of oldestFirst ? [...chats].reverse() : chats) {
@@ -489,31 +501,38 @@ function nav() {
       pins.push(c)
       continue
     }
-    if (!c.project || simple) {
+    const key = chatFolders.key(c)
+    if (!folders.has(key)) {
       recent.push(c)
       continue
     }
-    if (!groups.has(c.project)) groups.set(c.project, [])
-    groups.get(c.project).push(c)
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(c)
   }
   let s = pins.length ? '<div class="group">Закреплённые</div>' + pins.map(rowChat).join('') : ''
-  if (groups.size) s += '<div class="group">Проекты</div>'
-  for (const [name, rows] of groups) {
-    s += btn(
-      'fold:' + name,
+  if (!simple) s += '<div class="group">Папки' + gap + icon('createFolder', 'plus', 'Создать папку') + '</div>'
+  for (const [key, name] of folders) {
+    const rows = groups.get(key) || []
+    s += '<div class="folder-block" data-destination="' + esc(key) + '"><div class="folder-head">' + btn(
+      'fold:' + key,
       I('folder') +
-        '<span class="clip">' +
+        '<span class="clip" title="' + esc(name) + '">' +
         esc(name) +
         '</span>' +
         gap +
         I(folded.has(name) ? 'chev' : 'down'),
       'folder',
-    )
-    if (!folded.has(name)) s += '<div class="nested">' + rows.map(rowChat).join('') + '</div>'
+      ' aria-expanded="' + !folded.has(name) + '"',
+    ) + icon('folderMenu:' + key, 'more', 'Действия с папкой') + '</div>'
+    if (!folded.has(name)) s += '<div class="nested">' + (rows.length
+      ? rows.map(rowChat).join('')
+      : btn('newInFolder:' + key, I('new') + 'Новый чат', 'empty-folder')) + '</div>'
+    s += '</div>'
   }
-  if (recent.length) s += '<div class="group">Недавние</div>' + recent.map(rowChat).join('')
-  $('nav').innerHTML =
-    s || '<div class="group">' + (loading ? 'Загрузка чатов…' : 'Пока нет чатов') + '</div>'
+  if (recent.length || folders.size)
+    s += '<div class="recent-chats" data-destination=""><div class="group">Недавние</div>' + recent.map(rowChat).join('') + '</div>'
+  if (!chats.length && !folders.size) s += '<div class="group">' + (loading ? 'Загрузка чатов…' : 'Пока нет чатов') + '</div>'
+  $('nav').innerHTML = s
   sync()
 }
 function sync() {
@@ -541,15 +560,16 @@ function panel(visible) {
 }
 function header() {
   const c = currentChat(),
-    project = c?.project || (c?.home ? 'Vesta' : short(c?.cwd || folder))
-  const label = project || (!id ? 'Выбрать папку' : '')
+    group = chatFolders.name(chatFolders.key(c)),
+    label = group || (c?.home ? 'Vesta' : short(c?.cwd || folder)) || (!id ? 'Выбрать папку' : ''),
+    draft = chatFolders.name(chatFolders.draft)
   $('#bar').innerHTML =
     (label
       ? btn(id ? 'drawer' : 'folder', I('folder') + '<span class="clip">' + esc(label) + '</span>', 'crumb') +
         '<span class="dim slash">/</span>'
       : '') +
     '<strong class="clip">' +
-    esc(c?.title || (id ? 'Чат' : 'Новый чат')) +
+    esc(c?.title || (id ? 'Чат' : 'Новый чат' + (draft ? ' · ' + draft : ''))) +
     '</strong>' +
     icon('options', 'down', 'Действия с чатом') +
     gap +
@@ -878,6 +898,32 @@ function modelMenu(b, older = false) {
     )
 }
 const notice = $('#notice')
+function editChatTitle(title, isFolder = false, validate = () => '') {
+  const dialog = $('#rename-chat')
+  if (dialog.open) return Promise.resolve(null)
+  const input = dialog.querySelector('input')
+  const save = dialog.querySelector('.primary')
+  const warning = dialog.querySelector('[role=alert]')
+  $('#rename-title').textContent = isFolder ? (title ? 'Переименовать папку' : 'Новая папка') : 'Переименовать чат'
+  input.placeholder = isFolder ? 'Название папки' : 'Название чата'
+  input.setAttribute('aria-label', input.placeholder)
+  save.textContent = isFolder && !title ? 'Создать' : 'Сохранить'
+  input.value = title
+  input.oninput = () => {
+    const value = input.value.trim()
+    warning.textContent = validate(value)
+    warning.hidden = !warning.textContent
+    save.disabled = !value || value === title || !warning.hidden
+  }
+  input.oninput()
+  dialog.returnValue = 'cancel'
+  dialog.querySelector('[type=button]').onclick = () => dialog.close('cancel')
+  return new Promise(resolve => {
+    dialog.onclose = () => resolve(dialog.returnValue === 'save' ? input.value.trim() : null)
+    dialog.showModal()
+    input.select()
+  })
+}
 function ask(title, detail, action, danger = false) {
   if (notice.open) return Promise.resolve(false)
   notice.returnValue = 'cancel'
@@ -1019,23 +1065,24 @@ function inline(s, pictures, streaming) {
       continue
     }
     if (raw.startsWith('!') && Object.hasOwn(pictures, raw)) {
-      result += picture(pictures[raw], label || 'Изображение', 'answer-image', target.trim().replace(/^<(.+)>$/, '$1'))
+      result += picture(pictures[raw], label || 'Изображение', 'answer-image', fileView.linkTarget(target))
       continue
     }
-    let url = target ? target.trim().replace(/^<(.+)>$/, '$1') : raw.replace(/[.,;:!?»]+$/, '')
+    let url = target ? fileView.linkTarget(target) : raw.replace(/[.,;:!?»]+$/, '')
     if (!target && url.endsWith(')') && url.split(')').length > url.split('(').length) url = url.slice(0, -1)
     if (!/^(?:https?:\/\/|file:\/\/\/|[a-z]:[\\/])/i.test(url)) {
       result += esc(raw)
       continue
     }
     const local = !/^https?:/i.test(url)
+    const folderLink = local && (/[\\/]$/.test(url) || /^(?:открыть папку|папка|open folder)$/i.test(label))
     result +=
       '<a href="#" class="chat-link" data-url="' +
       esc(url) +
       '" title="' +
       esc(local ? 'Просмотреть · ' + url : url) +
       '">' +
-      (local ? I('file') : '') +
+      (local ? folderLink ? I('folder') : fileView.describe(url).icon : '') +
       esc(label || url).replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>') +
       '</a>'
     if (!target) result += esc(raw.slice(url.length))
@@ -1975,7 +2022,7 @@ function search() {
   q.oninput = () => {
     $('#results').innerHTML =
       chats
-        .filter((c) => (c.title + ' ' + c.project).toLowerCase().includes(q.value.toLowerCase()))
+        .filter((c) => (c.title + ' ' + chatFolders.name(chatFolders.key(c))).toLowerCase().includes(q.value.toLowerCase()))
         .map(rowChat)
         .join('') || '<button disabled>Нет совпадений</button>'
   }
@@ -1985,11 +2032,96 @@ function search() {
   q.oninput()
   q.focus()
 }
+function showFolder(key) {
+  if (simple) {
+    simple = false
+    pref('simple', false)
+  }
+  if (folded.delete(chatFolders.name(key))) pref('folded', [...folded])
+  nav()
+  header()
+  $('nav [data-destination="' + CSS.escape(key) + '"] .folder-head')?.scrollIntoView({ block: 'nearest' })
+}
+function moveChat(chatId, key) {
+  if (!chats.some(c => c.id === chatId) || (key && !chatFolders.name(key))) return
+  chatFolders.assign(chatId, key)
+  showFolder(key)
+  $('nav [data-action="go:' + CSS.escape(chatId) + '"]')?.scrollIntoView({ block: 'nearest' })
+  if (pinned.has(chatId)) toast(key ? 'В папке «' + chatFolders.name(key) + '» · Чат закреплён' : 'Чат остаётся закреплённым')
+}
+async function editFolder(key, chatId) {
+  const name = await editChatTitle(chatFolders.name(key), true, value => {
+    for (const [other, label] of chatFolders.list(chats)) {
+      if (key !== other && label.toLowerCase() === value.toLowerCase()) return 'Папка с таким названием уже есть'
+    }
+    return ''
+  })
+  if (!name) return
+  if (key && folded.delete(chatFolders.name(key))) pref('folded', [...folded])
+  key ||= crypto.randomUUID()
+  chatFolders.names[key] = name
+  if (chatId) return moveChat(chatId, key)
+  chatFolders.save()
+  showFolder(key)
+}
+function folderMenu(key, anchor) {
+  menu(anchor, '<div class="chat-actions">' +
+    btn('newInFolder:' + key, I('new') + 'Новый чат в папке') +
+    btn('renameFolder:' + key, I('folder') + 'Переименовать') +
+    btn('deleteFolder:' + key, I('trash') + 'Удалить папку', 'delete-chat') + '</div>')
+}
+function moveMenu(chatId, anchor) {
+  const selected = chatFolders.key(chats.find(c => c.id === chatId))
+  let html = btn('createFolder:' + chatId, I('plus') + 'Новая папка…')
+  if (chatFolders.name(selected)) html += btn('moveTo:' + chatId + ':', I('clock') + 'Убрать из папки')
+  for (const [key, name] of chatFolders.list(chats)) {
+    html += btn('moveTo:' + chatId + ':' + key, I('folder') + '<span class="clip">' + esc(name) +
+      '</span>' + gap + (key === selected ? I('check') : ''))
+  }
+  menu(anchor, '<div class="chat-actions move-menu">' + html + '</div>')
+}
+const chatNav = $('nav')
+let draggedChat = ''
+function endChatDrag() {
+  draggedChat = ''
+  chatNav.querySelector('.drop-target')?.classList.remove('drop-target')
+}
+chatNav.addEventListener('dragstart', e => {
+  const row = e.target.closest('[data-action^="go:"]')
+  if (!row || simple) return e.preventDefault()
+  draggedChat = row.dataset.action.slice(3)
+  e.dataTransfer.effectAllowed = 'move'
+  e.dataTransfer.setData('application/x-vesta-chat', draggedChat)
+})
+chatNav.addEventListener('dragover', e => {
+  if (!draggedChat) return
+  const dest = e.target.closest('[data-destination]')
+  const prev = chatNav.querySelector('.drop-target')
+  if (prev !== dest) prev?.classList.remove('drop-target')
+  if (!dest) return
+  e.preventDefault()
+  e.dataTransfer.dropEffect = 'move'
+  dest.classList.add('drop-target')
+})
+chatNav.addEventListener('dragleave', e => {
+  if (!chatNav.contains(e.relatedTarget)) chatNav.querySelector('.drop-target')?.classList.remove('drop-target')
+})
+chatNav.addEventListener('dragend', endChatDrag)
+chatNav.addEventListener('drop', e => {
+  const dest = e.target.closest('[data-destination]')
+  if (dest && draggedChat && e.dataTransfer.getData('application/x-vesta-chat') === draggedChat) {
+    e.preventDefault()
+    moveChat(draggedChat, dest.dataset.destination)
+  }
+  endChatDrag()
+})
 function chatActions(key) {
   const action = (name, glyph, label) =>
     btn(name + ':' + key, I(glyph) + label, name === 'deleteChat' ? 'delete-chat' : '')
   return (
     '<div class="chat-actions">' +
+    action('renameChat', 'new', 'Переименовать') +
+    action('moveChat', 'folder', 'Переместить в папку…') +
     action('fork', 'branch', 'Создать ветку') +
     action('pin', 'pin', pinned.has(key) ? 'Открепить чат' : 'Закрепить чат') +
     action('exportSession', 'export', 'Экспортировать сессию…') +
@@ -2007,18 +2139,20 @@ function chatMenu(key, anchor, extra = '') {
   }
 }
 document.addEventListener('contextmenu', (event) => {
-  const row = event.target.closest('nav [data-action^="go:"], #results [data-action^="go:"]')
+  const row = event.target.closest('nav .folder, nav [data-action^="go:"], #results [data-action^="go:"]')
   if (!row) {
     if (pop.querySelector('.chat-actions')) hide()
     return
   }
   event.preventDefault()
   if (loading || inactive) return
-  const key = row.dataset.action.slice(3)
+  const action = row.dataset.action
   const { clientX: left, clientY: top } = event
   hide()
   row.classList.add('context-target')
-  chatMenu(key, { getBoundingClientRect: () => ({ left, top, bottom: top }) })
+  const anchor = { getBoundingClientRect: () => ({ left, top, bottom: top }) }
+  if (action.startsWith('fold:')) folderMenu(action.slice(5), anchor)
+  else chatMenu(action.slice(3), anchor)
   pop.querySelector('button:enabled')?.focus({ preventScroll: true })
 })
 pop.addEventListener('keydown', (event) => {
@@ -2055,6 +2189,10 @@ async function deleteChat(key) {
   finished.delete(key)
   if (pinned.delete(key)) pref('pins', [...pinned])
   localStorage.removeItem('vesta.selection.' + key)
+  if (Object.hasOwn(chatFolders.assignments, key)) {
+    delete chatFolders.assignments[key]
+    chatFolders.save()
+  }
   const removed = key === id ? files : drafts.get(key)?.files
   drafts.delete(key)
   if (id === key) {
@@ -2105,7 +2243,6 @@ async function act(k, b) {
     v = pos < 0 ? '' : k.slice(pos + 1)
   if (jobs.size && ['profile', 'switch', 'logout', 'add'].includes(a))
     return toast('Сначала дождись завершения задач во всех чатах')
-  if (opening && (a === 'go' || a === 'new')) return openChat(a === 'go' ? v : null)
   if (
     ['folder', 'profile', 'switch', 'logout', 'add', 'mode', 'model', 'extended'].includes(a) &&
     (running || loading)
@@ -2124,14 +2261,42 @@ async function act(k, b) {
       break
     }
     case 'new':
-      return openChat(null)
+    case 'newInFolder':
+      if (await openChat(null)) {
+        chatFolders.draft = v
+        header()
+      }
+      return
     case 'panel':
       return panel($('aside').hidden)
-    case 'fold':
-      folded.has(v) ? folded.delete(v) : folded.add(v)
+    case 'folderMenu':
+      return folderMenu(v, b)
+    case 'createFolder':
+      return editFolder('', v)
+    case 'renameFolder':
+      return editFolder(v)
+    case 'deleteFolder': {
+      const name = chatFolders.name(v)
+      if (!await ask('Удалить папку «' + name + '»?', 'Чаты останутся в истории. Папки и файлы на диске сохранятся.', 'Удалить папку', true)) return
+      chatFolders.remove(v)
+      if (folded.delete(name)) pref('folded', [...folded])
+      nav()
+      header()
+      return
+    }
+    case 'moveChat':
+      return moveMenu(v, b)
+    case 'moveTo': {
+      const split = v.indexOf(':')
+      return moveChat(v.slice(0, split), v.slice(split + 1))
+    }
+    case 'fold': {
+      const name = chatFolders.name(v)
+      folded.has(name) ? folded.delete(name) : folded.add(name)
       pref('folded', [...folded])
       nav()
       break
+    }
     case 'pin': {
       const key = v || id
       if (chats.some((c) => c.id === key)) {
@@ -2146,7 +2311,7 @@ async function act(k, b) {
       return search()
     case 'sort':
       return opts(b, [
-        ['group', simple ? 'По проектам' : 'Единый список'],
+        ['group', simple ? 'По папкам' : 'Единый список'],
         ['order:newest', 'Сначала новые' + gap + (oldestFirst ? '' : I('check'))],
         ['order:oldest', 'Сначала старые' + gap + (oldestFirst ? I('check') : '')],
       ])
@@ -2199,6 +2364,13 @@ async function act(k, b) {
       if (await openChat(imported.id)) toast('Сессия импортирована')
       break
     }
+    case 'renameChat': {
+      const chat = chats.find(c => c.id === v)
+      if (!chat) return
+      const title = await editChatTitle(chat.title)
+      if (title) await call('renameChat', { id: v, title })
+      return
+    }
     case 'deleteChat':
     case 'fork': {
       const key = v || id
@@ -2213,6 +2385,8 @@ async function act(k, b) {
       let next
       try {
         next = await call('fork', { id: key, model: selection.model, effort: selection.effort })
+        if (chatFolders.key(chat) || Object.hasOwn(chatFolders.assignments, key))
+          chatFolders.assign(next, chatFolders.key(chat))
         if (selection.model) pref('selection.' + next, { ...selection, pending: true })
         await refresh()
       } finally {
@@ -2374,7 +2548,7 @@ document.addEventListener('click', (e) => {
 document.addEventListener('keydown', (e) => {
   if (!$('#orbit').hidden) return
   if (
-    notice.open ||
+    notice.open || $('#rename-chat').open ||
     writer.open ||
     viewer.open ||
     switchView.open ||
@@ -3352,6 +3526,7 @@ for (const button of document.querySelectorAll('[data-menu]')) {
 document.addEventListener('keydown', (e) => {
   if (!$('#orbit').hidden) return
   if (
+    $('#rename-chat').open ||
     viewer.open ||
     switchView.open ||
     e.shiftKey ||
@@ -3622,24 +3797,31 @@ async function send() {
       return
     }
     const original = currentChat()
-    id = next
+    id = next.id
     if (prior && prior !== id) {
       drafts.delete(prior)
       trail.splice(++at, Infinity, id)
       if (windowChoice.enabled) setWindowChoice(windowChoice)
       chats.unshift({ ...original, id, title: 'Ветка · ' + (original?.title || 'Чат') })
+      if (chatFolders.key(original) || Object.hasOwn(chatFolders.assignments, prior))
+        chatFolders.assign(id, chatFolders.key(original))
       nav()
       header()
       toast('Сообщение отправлено в новую ветку')
     }
     if (!prior) {
       trail[at] = id
+      if (chatFolders.draft) {
+        chatFolders.assign(id, chatFolders.draft)
+        if (folded.delete(chatFolders.name(chatFolders.draft))) pref('folded', [...folded])
+        chatFolders.draft = ''
+      }
       drafts.delete(null)
       if (draftWindows.has(draftKey)) setWindowChoice(draftWindows.get(draftKey))
       draftWindows.clear()
       chats.unshift({
         id,
-        title: value.split('\n')[0].slice(0, 100) || selected[0]?.name || 'Новый чат',
+        title: next.title,
         model,
         cwd: folder,
       })
@@ -3688,6 +3870,15 @@ async function installUpdate(version) {
     await call('installUpdate')
 }
 client.on(async (type, data) => {
+  if (type === 'chatTitle') {
+    const chat = chats.find(c => c.id === data.id)
+    if (chat) {
+      chat.title = data.title
+      nav()
+      if (id === data.id) header()
+    }
+    return
+  }
   if (type === 'confirmClose') {
     const detail =
       data === 1

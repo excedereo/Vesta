@@ -1,4 +1,4 @@
-#content .file-card {
+:is(#content, #o-feed) .file-card {
   width: 100%;
   margin: 10px 0;
   padding: 11px;
@@ -10,7 +10,7 @@
   line-height: 19px;
   transition: background .16s, border-color .16s;
 }
-#content .file-card:hover {
+:is(#content, #o-feed) .file-card:hover {
   background: #282828;
   border-color: #444;
 }
@@ -35,7 +35,7 @@
   min-width: 0;
   display: grid;
 }
-.file-description b { font-size: 13.5px; font-weight: 600 }
+.file-description b { font-size: 13.5px; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .file-description small { font-size: 12.5px; font-weight: 400 }
 .file-cta {
   border-radius: 11px;

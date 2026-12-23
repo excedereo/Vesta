@@ -184,6 +184,14 @@
       </dialog>
     </main>
     <dialog id="session-progress" class="prompt" aria-label="Перенос сессии" closedby="none"><strong role="status"></strong></dialog>
+    <dialog id="rename-chat" class="prompt" aria-labelledby="rename-title" closedby="any">
+      <form method="dialog">
+        <div class="row"><strong id="rename-title">Переименовать чат</strong></div>
+        <input aria-label="Название чата" maxlength="120" required autofocus autocomplete="off">
+        <small role="alert" hidden></small>
+        <div class="writer-actions"><button type="button">Отмена</button><button class="primary" value="save">Сохранить</button></div>
+      </form>
+    </dialog>
     <dialog id="notice" class="prompt" aria-labelledby="notice-title" closedby="any">
       <form method="dialog">
         <div class="row"><strong id="notice-title"></strong><button value="cancel" aria-label="Закрыть">×</button></div>
@@ -230,6 +238,7 @@
     <script src="orbit-usage.js"></script>
     <script src="orbit.js"></script>
     <script src="file-view.js"></script>
+    <script src="chat-folders.js"></script>
     <script src="startup.js"></script>
   </body>
 </html>

@@ -19,13 +19,14 @@ const { findCli } = require('./cli.cjs')
 const images = require('./images.cjs')
 const filePreview = require('./file-preview.cjs')
 const { createWindow, views, senderView, setMode, emit } = require('./app-windows.cjs')
-const { sharedIndex, sharedPage } = require('./shared-history.cjs')
+const { sharedIndex, sharedPage, refineTitles } = require('./shared-history.cjs')
 const { metadata } = require('./preview.cjs')
 const { catalog, prepareWindow, compactLimit } = require('./context.cjs')
 const { Turns } = require('./turns.cjs')
 const { Updates } = require('./updates.cjs')
 const { computerConfig, listen } = require('./desktop.cjs')
 const { Server, history } = require('./server.cjs')
+const { chatTitle, checkedTitle, isGreeting } = require('./chat-title.cjs')
 const { loginUrl, openPrivate } = require('./private-login.cjs')
 const root = app.getPath('userData'),
   file = p.join(root, 'profiles.json'),
@@ -163,8 +164,10 @@ function connect(dir, keyring) {
       v.item.type === 'agentMessage' &&
       v.item.phase !== 'commentary' &&
       v.item.text?.trim()
-    )
+    ) {
       job.replyReady = true
+      if (job.titlePrompt) job.titleReply = v.item.text.slice(0, 1000)
+    }
     if (method === 'item/started' || method === 'item/completed') {
       if (v.item.type === 'contextCompaction') job.send('compaction', method === 'item/started')
       const step = activity(v.item)
@@ -191,6 +194,12 @@ function connect(dir, keyring) {
     if (method === 'item/commandExecution/outputDelta')
       job.send('commandOutput', { id: v.itemId, text: v.delta })
     if (method === 'turn/completed') {
+      const entry = index.get(job.threadId)
+      if (job.titleReply && v.turn.status === 'completed' && entry?.titleSeed != null && !state.chatTitles?.[job.threadId]) {
+        entry.title = chatTitle(job.titlePrompt, job.titleReply)
+        entry.titleSeed = undefined
+        emit('chatTitle', { id: job.threadId, title: entry.title })
+      }
       if (job.replyReady && v.turn.status === 'completed') job.owner.notifyReply()
       invalidate(job.threadId)
       job.send('done', {
@@ -276,7 +285,7 @@ async function commit(s, id, login) {
   }
   current?.close()
   current = s
-  previousLabels = new Map([...index].map(([key, { title, section }]) => [key, { title, section }]))
+  previousLabels = new Map([...index].map(([key, { title, section, parent, titleSeed }]) => [key, { title, section, parent, titleSeed }]))
   clearSessions()
   index.clear()
   refreshLimits(s, id)
@@ -530,6 +539,11 @@ async function list() {
   }
   if (result.errors.length) throw Error(result.errors[0])
   previousLabels = undefined
+  for (const [id, title] of Object.entries(state.chatTitles || {})) {
+    const entry = result.index.get(id)
+    if (entry) Object.assign(entry, { title, titleSeed: undefined })
+  }
+  refineTitles(result.index, sources)
   index = new Map([...result.index].sort((a, b) => b[1].recencyAt - a[1].recencyAt))
   return [...index.values()].map(({ id, title, updatedAt, cwd, section, model, effort, parent }) => {
     const folder =
@@ -538,7 +552,7 @@ async function list() {
         : ''
     return {
       id,
-      title: parent ? 'Ветка · ' + title : title,
+      title: parent && !state.chatTitles?.[id] ? 'Ветка · ' + title : title,
       updatedAt,
       cwd,
       model,
@@ -875,11 +889,16 @@ async function send(view, {
   )
   if (!threadId) return null
   const entry = index.get(threadId)
-  if (entry?.provisional && !entry.title)
-    entry.title = text.trim().split('\n')[0].slice(0, 100) || 'Новый чат'
+  const prompt = input.find(part => part.type === 'text')?.text || (files.length ? 'Изображение' : text)
+  if (entry?.provisional && !entry.title) {
+    entry.titleSeed = prompt.slice(0, 4096)
+    entry.title = chatTitle(prompt)
+  }
   if (view.closed) throw Error('Окно закрыто')
   view.thread = threadId
   const job = turns.start(threadId, runId, view)
+  if (entry.titleSeed != null && (!id || !entry.titleSeed || isGreeting(entry.titleSeed)) && !isGreeting(prompt))
+    job.titlePrompt = prompt
   try {
     if (desktop) {
       const session = current
@@ -898,7 +917,7 @@ async function send(view, {
     })
     turns.ready(job, result.turn.id)
     consumeAttachments(files, threadId)
-    return threadId
+    return { id: threadId, title: entry.title }
   } catch (e) {
     turns.end(job)
     throw e
@@ -1196,6 +1215,18 @@ ipcMain.handle('action', async (event, op, arg) => {
         return await add(view, arg)
       case 'folder':
         return await chooseFolder(view)
+      case 'renameChat': {
+        const entry = index.get(arg.id)
+        if (!entry) throw Error('Чат не найден')
+        const title = checkedTitle(arg.title)
+        const previous = state.chatTitles
+        state.chatTitles = { ...previous, [arg.id]: title }
+        try { save() } catch (e) { state.chatTitles = previous; throw e }
+        entry.title = title
+        entry.titleSeed = undefined
+        emit('chatTitle', { id: arg.id, title })
+        return
+      }
       case 'deleteChat': {
         if (!index.has(arg)) throw Error('Чат не найден')
         if (turns.has(arg)) throw Error('Дождись завершения задачи в этом чате')
@@ -1205,6 +1236,10 @@ ipcMain.handle('action', async (event, op, arg) => {
         current.threadWindows?.delete(arg)
         current.desktopThreads?.delete(arg)
         current.compactLimits?.delete(arg)
+        if (state.chatTitles?.[arg]) {
+          delete state.chatTitles[arg]
+          save()
+        }
         return
       }
       case 'fork': {

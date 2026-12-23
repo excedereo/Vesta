@@ -4,6 +4,7 @@ const { Profiles, validName, nameKey } = require('./orbit-profile.cjs')
 const { DatabaseSync } = require('node:sqlite')
 const { randomUUID } = require('node:crypto')
 const api = require('./orbit-api.cjs')
+const { chatTitle, checkedTitle, isGreeting } = require('./chat-title.cjs')
 
 function field(value, max, required = false) {
   if (typeof value !== 'string' || value.length > max || required && !value.trim())
@@ -29,6 +30,7 @@ class Orbit {
       'CREATE TABLE IF NOT EXISTS keys (provider TEXT PRIMARY KEY, secret BLOB NOT NULL);' +
       'CREATE TABLE IF NOT EXISTS agents (id TEXT PRIMARY KEY, name TEXT, provider TEXT, model TEXT, instructions TEXT, memory TEXT, search INTEGER, spent REAL DEFAULT 0);' +
       'CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, agent TEXT REFERENCES agents(id) ON DELETE CASCADE, title TEXT, updated INTEGER);' +
+      'CREATE TABLE IF NOT EXISTS pending_titles (chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE);' +
       'CREATE TABLE IF NOT EXISTS turns (id INTEGER PRIMARY KEY, chat TEXT REFERENCES chats(id) ON DELETE CASCADE, prompt TEXT, reply TEXT, model TEXT, provider TEXT, tokens INTEGER, cost REAL, issue TEXT);' +
       'CREATE INDEX IF NOT EXISTS turn_chat ON turns(chat,id);')
     if (!this.all('PRAGMA table_info(agents)').some(column => column.name === 'memory_mode'))
@@ -37,6 +39,8 @@ class Orbit {
       this.run('ALTER TABLE turns ADD COLUMN context_tokens INTEGER')
     if (!this.all('PRAGMA table_info(turns)').some(column => column.name === 'imported'))
       this.run('ALTER TABLE turns ADD COLUMN imported TEXT')
+    const version = this.get('PRAGMA user_version').user_version
+    if (version < 2) this.upgradeChatTitles(version)
     if (!this.get('SELECT id FROM agents LIMIT 1'))
       this.run("INSERT INTO agents (id,name,provider,model,instructions,memory,search) VALUES ('orbit','Orbit','OpenRouter','','','',0)")
     this.resolveDuplicateNames()
@@ -46,6 +50,31 @@ class Orbit {
         if (!defaultAgent.memory_mode) this.run("UPDATE agents SET memory_mode='folder' WHERE id='orbit'")
       })
     this.run("UPDATE turns SET issue='Прервано при закрытии' WHERE issue='pending'")
+  }
+  upgradeChatTitles(version) {
+    // Older versions used the first 100 UTF-16 code units as the title.
+    const rows = this.all(
+      'SELECT c.id, c.title, substr(t.prompt,1,4096) AS prompt, substr(t.reply,1,1000) AS reply FROM chats c ' +
+      'JOIN turns t ON t.id=(SELECT min(id) FROM turns WHERE chat=c.id) WHERE t.imported IS NULL',
+    )
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const { id, title, prompt, reply } of rows) {
+        if (!prompt) continue
+        if (version === 0 ? title !== prompt.slice(0, 100) : title !== chatTitle(prompt)) continue
+        let topic = { prompt, reply }
+        if (isGreeting(prompt)) {
+          topic = this.all('SELECT substr(prompt,1,4096) prompt, substr(reply,1,1000) reply FROM turns WHERE chat=? ORDER BY id LIMIT 8', id)
+            .find(row => row.prompt && !isGreeting(row.prompt))
+          if (!topic) this.run('INSERT OR IGNORE INTO pending_titles VALUES (?)', id)
+        }
+        this.run('UPDATE chats SET title=? WHERE id=?', chatTitle(topic?.prompt || prompt, topic?.reply || ''), id)
+      }
+      this.db.exec('PRAGMA user_version=2; COMMIT')
+    } catch (e) {
+      this.db.exec('ROLLBACK')
+      throw e
+    }
   }
   resolveDuplicateNames() {
     const rows = this.all('SELECT id,name FROM agents ORDER BY rowid')
@@ -166,6 +195,13 @@ class Orbit {
         catch (error) { if (restore) restore(); throw error }
         return this.state()
       }
+      case 'rename': {
+        const title = checkedTitle(data.title)
+        if (!this.run('UPDATE chats SET title=? WHERE id=?', title, id).changes) throw Error('Чат не найден')
+        this.run('DELETE FROM pending_titles WHERE chat=?', id)
+        this.notify?.('orbitTitle', { id, title })
+        return
+      }
       case 'delete':
         if (this.jobs.has(id)) throw Error('Сначала останови ответ')
         this.run('DELETE FROM chats WHERE id=?', id)
@@ -190,8 +226,10 @@ class Orbit {
     if (id && !this.get('SELECT id FROM chats WHERE id=? AND agent=?', id, agent.id))
       throw Error('Чат другого агента')
     const chat = id || randomUUID()
-    if (!id) this.run('INSERT INTO chats VALUES (?,?,?,?)', chat, agent.id, prompt.slice(0, 100), Date.now())
-    else this.run('UPDATE chats SET updated=? WHERE id=?', Date.now(), chat)
+    if (!id) {
+      this.run('INSERT INTO chats VALUES (?,?,?,?)', chat, agent.id, chatTitle(prompt), Date.now())
+      this.run('INSERT INTO pending_titles VALUES (?)', chat)
+    } else this.run('UPDATE chats SET updated=? WHERE id=?', Date.now(), chat)
     const turn = this.run("INSERT INTO turns (chat,prompt,reply,model,provider,issue) VALUES (?,?,'',?,?,'pending')",
       chat, prompt, agent.model, agent.provider).lastInsertRowid
     const controller = new AbortController()
@@ -203,6 +241,11 @@ class Orbit {
         this.run('UPDATE turns SET reply=?,tokens=?,context_tokens=?,cost=?,issue=? WHERE id=?',
           result.reply, result.tokens, result.context_tokens, result.cost, result.issue, turn)
         if (result.cost) this.run('UPDATE agents SET spent=spent+? WHERE id=?', result.cost, agent.id)
+        if (!result.issue && !isGreeting(prompt) && this.run('DELETE FROM pending_titles WHERE chat=?', chat).changes) {
+          const title = chatTitle(prompt, result.reply.slice(0, 1000))
+          this.run('UPDATE chats SET title=? WHERE id=?', title, chat)
+          this.notify?.('orbitTitle', { id: chat, title })
+        }
       } catch { result.issue = 'Не удалось сохранить ответ' }
       this.jobs.delete(chat)
       if (agent.provider === 'OpenRouter') {

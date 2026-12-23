@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
-const { sharedIndex, sharedPage } = require('./app/shared-history.cjs')
+const { sharedIndex, sharedPage, refineTitles } = require('./app/shared-history.cjs')
 const { Server, history } = require('./app/server.cjs'),
   path = require('path'),
   fs = require('fs')
@@ -168,6 +168,30 @@ test('Shared threads retain labels across accounts without importing missing thr
   assert.equal(index.get('shared').section, 'Project')
   assert.equal(index.get('new').title, 'Fix this')
   assert.equal(index.has('other'), false)
+})
+
+test('Unnamed chats use the first task after a greeting and skip progress messages', async t => {
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'vesta-openings-'))
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true }))
+  const file = path.join(root, 'history.sqlite')
+  const db = new (require('node:sqlite').DatabaseSync)(file)
+  db.exec('CREATE TABLE thread_items(thread_id TEXT, rollout_ordinal INTEGER, item_type TEXT, item_json TEXT)')
+  const add = db.prepare('INSERT INTO thread_items VALUES (?,?,?,?)')
+  const data = [{id:'a', preview:'Ку!'}, {id:'b', preview:'Ку!', name:'Авторское название'}]
+  for (const { id } of data) {
+    add.run(id, 1, 'userMessage', JSON.stringify({content:[{type:'text',text:'Ку!'}]}))
+    add.run(id, 2, 'agentMessage', JSON.stringify({text:'Привет!'}))
+    add.run(id, 3, 'userMessage', JSON.stringify({content:[{type:'text',text:'Что за стиль?'}]}))
+    add.run(id, 4, 'agentMessage', JSON.stringify({text:'**Проверяю**',phase:'commentary'}))
+    add.run(id, 5, 'agentMessage', JSON.stringify({text:'Это **Pixel Art**.'}))
+  }
+  db.close()
+  const server = {call:async () => ({data})}
+  const {index} = await history([server])
+  refineTitles(index, new Map(data.map(({id}) => [id, { file, offset:1 }])))
+  assert.equal(index.get('a').title, 'Стиль · Pixel Art')
+  assert.equal(index.get('b').title, 'Авторское название')
+  assert.equal((await history([server], index)).index.get('a').title, 'Стиль · Pixel Art')
 })
 
 test('Cold start restores only missing labels for visible shared conversations', async (t) => {

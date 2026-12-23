@@ -179,6 +179,15 @@ async function contextMenu(key) {
   )
   assert.ok(await run("!pop.hidden && !!pop.querySelector('.chat-actions')"))
 }
+async function renameChat(button, title) {
+  await run("document.querySelector(" + JSON.stringify(button) + ").click()")
+  await until("$('#rename-chat').open")
+  await run("$('#rename-chat input').value='  '; $('#rename-chat input').oninput()")
+  assert.ok(await run("$('#rename-chat .primary').disabled"))
+  await run("$('#rename-chat input').value=" + JSON.stringify(title) +
+    "; $('#rename-chat input').oninput(); $('#rename-chat .primary').click()")
+  await until("!$('#rename-chat').open")
+}
 async function test() {
   await new Promise((resolve) => provider.listen(0, '127.0.0.1', resolve))
   fs.mkdirSync(path.join(home, 'sessions'), { recursive: true })
@@ -424,6 +433,25 @@ wire_api="responses"
     assert.equal(await run("$('#o-context').textContent.replaceAll('\\u00a0', ' ')"), '49 072 / 128 000 · 38.3%')
     assert.ok(await run("Math.abs(parseFloat($('#o-context i').style.width)-38.34)<0.01"))
     await shot('Orbit-chat')
+    await run("$('#o-chats .o-row').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true}))")
+    await renameChat('#o-session-menu [data-orbit=rename]', 'Заметка для команды')
+    await until("$('#o-title').textContent === 'Заметка для команды'")
+    assert.equal(await run("$('#o-chats .chosen button').title"), 'Заметка для команды')
+    const exampleFile = path.join(root, 'Учебная практика.docx')
+    fs.writeFileSync(exampleFile, 'fixture')
+    const exampleLink = '[Отчёт](</' + exampleFile.replaceAll('\\', '/') + '>)'
+    const reveal = shell.showItemInFolder
+    let revealed
+    try {
+      shell.showItemInFolder = file => { revealed = file }
+      await run("$('.o-answer').insertAdjacentHTML('beforeend', markdown(" + JSON.stringify(exampleLink) + "))")
+      await run("$('.o-answer .file-card').click()")
+      for (let i = 0; i < 50 && !revealed; i++) await wait(20)
+      assert.equal(revealed, exampleFile)
+    } finally {
+      shell.showItemInFolder = reveal
+      await run("$('.o-answer .file-card')?.remove()")
+    }
     await run("$('#o-quota').click()")
     await until("$('#o-usage').matches(':popover-open') && $('#o-usage').textContent.includes('$3 / $5')")
     await shot('Orbit-usage')
@@ -528,12 +556,28 @@ wire_api="responses"
       expected.push(name)
       return key
     }
+    await renameChat('nav [data-action=createFolder]', 'Учёба')
+    await until("!!$('nav .empty-folder')")
+    await run("$('nav .empty-folder').click()")
+    await until("$('#bar strong').textContent.includes('Учёба')")
     const key = await message()
+    const folderOfChat = "document.querySelector('nav [data-action=\"go:" + key + "\"]').closest('.folder-block')?.querySelector('.folder .clip').textContent"
+    assert.equal(await run(folderOfChat), 'Учёба')
+    await run("$('nav .folder').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true}))")
+    await renameChat('[data-action^="renameFolder:"]', 'Курс: 2')
+    await until(folderOfChat + " === 'Курс: 2'")
+    await contextMenu(key)
+    await renameChat('[data-action^="renameChat:"]', 'Общий чат')
+    await until("$('#bar strong').textContent === 'Общий чат'")
+    assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'profiles.json'))).chatTitles[key], 'Общий чат')
     async function switchProfile(target) {
       await run("localStorage.removeItem('vesta.selection.' + id)")
       await run("selectAccount(profiles.find(p=>p.id==='" + target + "'))")
       await until('!loading && !historyToken && !switchView.open')
       assert.deepEqual(await run('[active,id]'), [target, key])
+      assert.equal(await run("$('#bar strong').textContent"), 'Общий чат')
+      assert.equal(await run("currentChat().title"), 'Общий чат')
+      assert.equal(await run(folderOfChat), 'Курс: 2')
       assert.deepEqual(await run('items.map(i=>i.text)'), expected.flatMap(n => ['TEST_' + n, 'REPLY_' + n]))
       assert.deepEqual(requests, expected)
     }
@@ -546,7 +590,37 @@ wire_api="responses"
     await message()
     assert.deepEqual(syncInputs.at(-1), expected)
     await switchProfile('secondary')
-    console.log('PASS shared chat across profiles, pagination, model, effort and continuation without extra requests')
+    await contextMenu(key)
+    await run("$('#pop [data-action^=\"moveChat:\"]').click(); $('#pop [data-action^=\"moveTo:\"]').click()")
+    assert.equal(await run(folderOfChat), undefined)
+    await run(`(() => {
+      const source = $('nav .recent-chats [draggable]')
+      const target = $('nav .folder')
+      const dataTransfer = new DataTransfer()
+      source.dispatchEvent(new DragEvent('dragstart', {bubbles:true, dataTransfer}))
+      target.dispatchEvent(new DragEvent('drop', {bubbles:true, dataTransfer}))
+    })()`)
+    assert.equal(await run(folderOfChat), 'Курс: 2')
+    await run("$('nav .folder-head .icon').click(); $('#pop .delete-chat').click(); $('#notice [value=accept]').click()")
+    await until("!$('nav .folder')")
+    assert.equal(await run("currentChat().title"), 'Общий чат')
+    assert.equal(await run(folderOfChat), undefined)
+    await run(`chats.push({ id: 'imported', title: 'Доклад', project: 'Курс: "А"', cwd: 'original' }); nav()`)
+    await run("$('nav .folder-head .icon').click()")
+    await renameChat('[data-action^="renameFolder:"]', 'Практика')
+    await until("$('nav .folder .clip').textContent === 'Практика'")
+    await contextMenu(key)
+    await run("$('#pop [data-action^=\"moveChat:\"]').click(); $('#pop [data-action^=\"moveTo:\"]').click()")
+    await run("chatFolders = new ChatFolders(getPref('chatFolders', {})); nav()")
+    assert.equal(await run(folderOfChat), 'Практика')
+    assert.equal(await run("document.querySelectorAll('nav .nested [draggable]').length"), 2)
+    await run("$('nav .folder-head .icon').click(); $('#pop .delete-chat').click(); notice.close('accept')")
+    await until("!$('nav .folder')")
+    await run("chatFolders = new ChatFolders(getPref('chatFolders', {})); nav()")
+    assert.equal(await run("document.querySelectorAll('nav .recent-chats [draggable]').length"), 2)
+    assert.equal(await run("chats.find(c => c.id === 'imported').cwd"), 'original')
+    assert.deepEqual(requests, expected)
+    console.log('PASS shared chat and folders across profiles, pagination, model, effort and continuation without extra requests')
     return
   }
   if (process.env.VESTA_TEST_MARKDOWN) {
@@ -580,9 +654,16 @@ wire_api="responses"
     assert.ok(await run("$('.incoming pre').textContent.includes('**без форматирования**')"))
     assert.ok(await run("!!$('.incoming .file-card') && $('.incoming table') === tableBlockNode"))
     await push('\n\n!')
-    await push('[Иконка](' + logo)
-    await push(')\n\n')
+    await push('[Иконка](</' + logo.replaceAll('\\', '/'))
+    await push('>)\n\n')
     await until("$('.incoming img')?.naturalWidth > 0")
+    assert.equal(await run("$('.incoming .answer-image').dataset.url"), logo.replaceAll('\\', '/'))
+    await push('- [Этап.docx](</C:/Учебная ')
+    await push('практика/Этап.docx>)\n\n[Папка](</C:/Учебная практика>) · [Архив](/C:/Отчёт.zip)')
+    assert.ok(await run("!!$('.incoming .file-card[data-url=\"C:/Учебная практика/Этап.docx\"]')"))
+    assert.deepEqual(await run("[...document.querySelectorAll('.incoming .chat-link')].slice(-2).map(a=>a.dataset.url)"),
+      ['C:/Учебная практика', 'C:/Отчёт.zip'])
+    await push('\n\n')
     await push('1. **Разметка**\n2. Ссылки\n\n> Готово')
     assert.ok(await run("$('.incoming p')===firstBlock && $('.incoming ol li b') && !!$('.incoming blockquote')"))
     await run("text.value=" + JSON.stringify(draft) + "; text.oninput();text.setSelectionRange(3,5);$('#preview-toggle').click()")
@@ -636,7 +717,7 @@ wire_api="responses"
   }
   if (process.env.VESTA_TEST_PREVIEW) {
     win.setContentSize(1450, 880)
-    const folder = path.join(root, 'Материалы')
+    const folder = path.join(root, 'Учебная практика')
     fs.mkdirSync(folder)
     const pdf = path.join(folder, 'Пример (1).pdf')
     const slides = path.join(folder, 'Презентация.pptx')
@@ -717,7 +798,22 @@ wire_api="responses"
     const sheet = path.join(folder, 'Расчёт.xlsx')
     xmlArchive(word, 'word/document.xml', '<w:document xmlns:w="urn:test"><w:p><w:t>Отчёт</w:t></w:p></w:document>')
     xmlArchive(sheet, 'xl/worksheets/sheet1.xml', '<worksheet><row r="3"><c r="A3"><v>42</v></c><c r="C3"><v>7</v></c></row></worksheet>')
-    await show(word)
+    const target = file => '(</' + file.replaceAll('\\', '/') + '>)'
+    const documents = [
+      '- [Исследовательский этап.docx]' + target(word),
+      '- [Аналитический этап.docx]' + target(word),
+      '',
+      '**[Открыть папку]' + target(folder) + '** · [Обновлённый архив]' + target(zip),
+    ].join('\n')
+    await run("$('#content').innerHTML = itemHTML({text:" + JSON.stringify(documents) + "}, 1)")
+    assert.equal(await run("document.querySelectorAll('#content .file-card').length"), 2)
+    assert.equal(await run("$('#content b .chat-link').textContent"), 'Открыть папку')
+    assert.ok(await run("!$('#content').textContent.includes('](')"))
+    await run("$('#content b .chat-link').click()")
+    await until("document.querySelectorAll('.file-entry').length === 8")
+    await run("document.querySelectorAll('#content .chat-link')[1].click()")
+    await until("$('.file-entry')?.innerText.includes('slide1.xml')")
+    await click(0)
     await until("$('.file-body pre')?.textContent === 'Отчёт'")
     await show(sheet)
     await until("!!$('.sheet-grid td')")

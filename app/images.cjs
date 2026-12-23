@@ -81,7 +81,7 @@ function markdownPictures(text, owner, pictures = {}) {
         target = decodeURIComponent(target)
       } catch {}
     }
-    const src = register(target, undefined, owner)
+    const src = register(target.replace(/^\/(?=[a-z]:[\\/])/i, ''), undefined, owner)
     if (src) pictures[markup] = src
   }
   return pictures

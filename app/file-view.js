@@ -25,17 +25,22 @@ const fileView = (() => {
     try { url = decodeURIComponent(url) } catch {}
     return url.split(/[\\/]/).filter(Boolean).pop() || url
   }
+  function linkTarget(target) {
+    return target.trim().replace(/^<(.+)>$/, '$1').replace(/^\/(?=[a-z]:[\\/])/i, '')
+  }
   function card(line) {
-    const link = /^\s*(?:[-*•]\s+)?(?:\*\*)?\[([^\]\n]+)\]\(<?((?:file:\/\/\/|[a-z]:[\\/])(?:[^()\n>]|\([^()\n]*\))*)>?\)(?:\*\*)?\.?\s*$/i.exec(line)
+    const link = /^\s*(?:[-*•]\s+)?(?:\*\*)?\[([^\]\n]+)\]\(((?:[^()\n]|\([^()\n]*\))+)\)(?:\*\*)?\.?\s*$/.exec(line)
     if (!link) return ''
-    const url = link[2].trim()
+    const url = linkTarget(link[2])
+    if (!/^(?:file:\/\/\/|[a-z]:[\\/])/i.test(url)) return ''
     const name = filename(url)
     const type = describe(name)
     const label = link[1].replaceAll('**', '').trim()
+    const action = document.body.classList.contains('in-orbit') ? 'В Проводнике' : 'Открыть'
     return '<button type="button" class="file-card" data-url="' + esc(url) + '" title="' + esc(name) + '">' +
       type.tile + '<span class="file-description"><b class="clip">' +
       esc(/^(скачать|открыть|файл|download)$/i.test(label) ? name : label) +
-      '</b><small>' + type.label + '</small></span><span class="file-cta">Открыть</span></button>'
+      '</b><small>' + type.label + '</small></span><span class="file-cta">' + action + '</span></button>'
   }
 
   function close() {
@@ -325,5 +330,5 @@ const fileView = (() => {
     await render(1)
   }
 
-  return { card, describe, open, close, current: () => selected && owner === id }
+  return { card, linkTarget, describe, open, close, current: () => selected && owner === id }
 })()
